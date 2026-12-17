@@ -2,17 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Vector3, Quaternion, Euler } from 'three';
 import { GorillaPlayer } from '../src/player.js';
-import { GorillaModel, SHOULDERS, WRIST_LOCAL } from '../src/model.js';
+import { GorillaModel, SHOULDERS, WRIST_LOCAL, ARM_SEGMENTS } from '../src/model.js';
 import { buildWorld } from '../src/map.js';
 
 const V = (x, y, z) => new Vector3(x, y, z);
 const Q = (x, y, z) => new Quaternion().setFromEuler(new Euler(x, y, z, 'YXZ'));
 
-function armTip(model, side) {
-  const a = model.arms[side];
-  a.limb.updateMatrixWorld(true);
-  const q = a.limb.getWorldQuaternion(new Quaternion());
-  return new Vector3(0, a.limb.scale.y, 0).applyQuaternion(q).add(a.limb.getWorldPosition(new Vector3()));
+function segmentTip(mesh) {
+  mesh.updateMatrixWorld(true);
+  const q = mesh.getWorldQuaternion(new Quaternion());
+  return new Vector3(0, mesh.scale.y, 0).applyQuaternion(q).add(mesh.getWorldPosition(new Vector3()));
 }
 
 function assertGlued(p, m, eps = 1e-6) {
@@ -25,9 +24,19 @@ function assertGlued(p, m, eps = 1e-6) {
     assert.ok(a.hand.quaternion.angleTo(expectQuat) < 1e-6, `${side} fist follows the controller rotation`);
     const wrist = WRIST_LOCAL.clone().applyQuaternion(expectQuat).add(hand);
     assert.ok(a.wrist.distanceTo(wrist) < eps, `${side} wrist point`);
-    assert.ok(armTip(m, side).distanceTo(wrist) < 1e-6, `${side} arm reaches the wrist`);
     assert.ok(Math.abs(a.length - a.wrist.distanceTo(a.shoulder)) < eps, `${side} arm length`);
-    assert.ok(Math.abs(a.limb.scale.y - a.length) < eps, `${side} arm mesh is stretched to length`);
+    // upper arm: shoulder -> elbow
+    assert.ok(a.upper.position.distanceTo(a.shoulder) < eps, `${side} upper arm starts at the shoulder`);
+    assert.ok(a.shoulderBall.position.distanceTo(a.shoulder) < eps, `${side} shoulder cap sits on the shoulder`);
+    assert.ok(segmentTip(a.upper).distanceTo(a.elbow) < 1e-6, `${side} upper arm reaches the elbow`);
+    assert.ok(a.elbowBall.position.distanceTo(a.elbow) < eps, `${side} elbow ball sits on the elbow`);
+    assert.ok(Math.abs(a.elbow.distanceTo(a.shoulder) - a.upperLength) < eps, `${side} upper arm length`);
+    assert.ok(Math.abs(a.upper.scale.y - a.upperLength) < eps, `${side} upper arm mesh is stretched to length`);
+    // forearm: elbow -> wrist
+    assert.ok(a.forearm.position.distanceTo(a.elbow) < eps, `${side} forearm starts at the elbow`);
+    assert.ok(segmentTip(a.forearm).distanceTo(wrist) < 1e-6, `${side} forearm reaches the wrist`);
+    assert.ok(Math.abs(a.elbow.distanceTo(a.wrist) - a.forearmLength) < eps, `${side} forearm length`);
+    assert.ok(Math.abs(a.forearm.scale.y - a.forearmLength) < eps, `${side} forearm mesh is stretched to length`);
   }
 }
 
@@ -49,6 +58,35 @@ test('shoulders sit beside the headset and follow head yaw only (no pitch/roll)'
   assertGlued(p, m);
 });
 
+test('arms have an upper arm, a bent elbow and a forearm at any reach', () => {
+  const p = new GorillaPlayer(buildWorld());
+  const m = new GorillaModel();
+  p.setTracking(V(0, 1.6, 0), new Quaternion(),
+    V(-0.2, 2.6, -0.1), Q(1.2, 0.3, 0), V(0.7, 0.9, 0.6), Q(-0.6, -0.4, 0.5));
+  p.teleport(V(0, 1.6, 4), 0);
+  m.update(p);
+  assertGlued(p, m);
+  for (const side of ['left', 'right']) {
+    const a = m.arms[side];
+    // the elbow is a real joint off the straight shoulder->wrist line
+    const line = a.wrist.clone().sub(a.shoulder).normalize();
+    const toElbow = a.elbow.clone().sub(a.shoulder);
+    const offLine = toElbow.clone().addScaledVector(line, -toElbow.dot(line)).length();
+    assert.ok(offLine > 0.02, `${side} elbow is bent off the straight arm line (${offLine.toFixed(3)} m)`);
+    // the elbow bends out to its own side, not across the body
+    assert.ok(side === 'left' ? a.elbow.x < a.shoulder.x : a.elbow.x > a.shoulder.x, `${side} elbow points outward`);
+    assert.ok(a.forearmLength > 0.1 && a.upperLength >= ARM_SEGMENTS.upper - 1e-9, `${side} both segments have length`);
+  }
+  // short reach folds the elbow strongly, far reach still leaves a visible bend
+  p.setTracking(null, null, V(-0.25, 1.55, -0.2), null, V(0.25, 1.55, -0.2), null);
+  p.teleport(V(0, 1.6, 4), 0);
+  m.update(p);
+  const foldedLeft = m.arms.left.elbow.distanceTo(m.arms.left.shoulder);
+  assert.ok(foldedLeft >= ARM_SEGMENTS.upper - 1e-9, 'upper arm keeps its length when folded');
+  assert.ok(m.arms.left.forearmLength < ARM_SEGMENTS.forearm, 'forearm folds up when the hand is near the shoulder');
+  assertGlued(p, m);
+});
+
 test('arms stretch to the physics hands at any length and follow snap turns', () => {
   const p = new GorillaPlayer(buildWorld());
   const m = new GorillaModel();
@@ -59,6 +97,7 @@ test('arms stretch to the physics hands at any length and follow snap turns', ()
   m.update(p);
   assertGlued(p, m);
   assert.ok(m.arms.left.length > 1.0 && m.arms.right.length > 0.9, 'arms reach out');
+  assert.ok(m.arms.left.upperLength > ARM_SEGMENTS.upper, 'upper arm stretches beyond rest reach');
   const before = { player: p.position.clone(), wrists: [m.arms.left.wrist.clone(), m.arms.right.wrist.clone()] };
   p.turn(45);
   m.update(p);
