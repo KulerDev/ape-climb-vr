@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test/physics.test.mjs",
+    "test": "node --test test/physics.test.mjs test/model.test.mjs",
     "test:e2e": "node test/e2e.browser.mjs"
   },
   "keywords": [],

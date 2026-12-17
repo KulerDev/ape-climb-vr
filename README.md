@@ -27,6 +27,12 @@ There are only two additions, and neither changes normal movement:
 1. **Snap turn**: the original `Turn()` would yank the body back toward hands that are touching a surface. Here the hands rotate with the player instead.
 2. **Hand safety net**: in acute creases (a tilted wall meeting the floor), the casts can let a hand sink into a surface a little more every frame. The hand gets pushed back out. This triggers only below the casts' own contact radius, so it never fires during normal contact.
 
+## First-person model (`src/model.js`)
+
+For now the player is a pair of long gorilla arms — no body or head yet. The shoulders hang at headset height (7.5 cm below the eyes, 20.5 cm to each side, 4 cm behind the face) and follow the head's **yaw only**, so pitching or rolling your head in VR never rolls the arms. Each hairy arm is a stretchy tapered mesh that grows from its shoulder to the wrist of a fist; the fists and arms are drawn exactly where `player.lastLeft/RightHandPosition` keeps the physical hands and use the controller's grip orientation. What you see is therefore what you push off with: shove the floor and the fists sit on the floor at the hands' 5 cm collision radius. Fingers are not animated (the controllers do not track them) — the hands are sculpted fists with knuckles and a thumb.
+
+The body is intentionally absent: in multiplayer a third-person body/head can be added in its own group (seen by remote players) while the local player keeps only these arms, e.g. with `camera.layers` or per-player visibility. `GorillaModel` exposes `arms.left/right` (`limb`, `hand`, `shoulder`, `wrist`, `length`) and only reads the player's pose — it never writes to the locomotion state.
+
 ## Playing on a Quest 2/3
 
 **Option A: GitHub Pages (HTTPS, nothing to install).** Open **https://wx1935393.github.io/ape-climb-vr/** in the Quest Browser, then press **ENTER VR**.
@@ -53,10 +59,11 @@ Staircase of blocks · 3 m climbing wall · 7 m tower with ledges (goal) · 20°
 ```sh
 npm install
 npx playwright install chromium
-npm test           # 19 physics/locomotion tests (Node)
+npm test           # 22 Node tests (19 physics/locomotion + 3 model), no browser needed
 npm run test:e2e   # real Chromium + Quest 2 emulator (IWER): 18-19 checks, 0 console errors
 ```
 - **Unit tests**: sphere casts checked against brute force; 1:1 lift when pushing down; jump capped at exactly 6.5 m/s; running; wall climbing; one hand carrying the whole body on a ledge; arm length; unsticking; snap turn; slide factors; plus fuzzing on the real map (chaotic movement, sprinting into every obstacle, irregular frame rates) that checks hands and head never enter geometry and the player never leaves the arena.
+- **Model tests** (`test/model.test.mjs`): shoulders beside the headset and upright under head pitch/roll, arms reaching the wrist of the physics hands at any length, hands turning with snap turns, and fists visibly resting on the floor when the physical hands do.
 - **E2E**: an emulated Quest 2 starts a real WebXR session and the test drives the head and controllers: sitting on the body collider, standing on your hands, running and getting stopped by the wall without passing through it, snap turn, B button, jump, exiting VR. Screenshots go in `test-results/`. If there's no GPU, set `E2E_SOFTWARE_GL=1`.
 
 ## Licenses
