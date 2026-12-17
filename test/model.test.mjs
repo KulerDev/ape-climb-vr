@@ -1,42 +1,112 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Vector3, Quaternion, Euler } from 'three';
+import { Vector3, Quaternion, Euler, Matrix4 } from 'three';
 import { GorillaPlayer } from '../src/player.js';
-import { GorillaModel, SHOULDERS, WRIST_LOCAL, ARM_SEGMENTS } from '../src/model.js';
+import { GorillaModel, SHOULDERS, WRIST_LOCAL, ARM_SEGMENTS, SIDES } from '../src/model.js';
 import { buildWorld } from '../src/map.js';
 
 const V = (x, y, z) => new Vector3(x, y, z);
 const Q = (x, y, z) => new Quaternion().setFromEuler(new Euler(x, y, z, 'YXZ'));
 
-function segmentTip(mesh) {
-  mesh.updateMatrixWorld(true);
-  const q = mesh.getWorldQuaternion(new Quaternion());
-  return new Vector3(0, mesh.scale.y, 0).applyQuaternion(q).add(mesh.getWorldPosition(new Vector3()));
+// WebXR grip orientations of Quest-style controllers pointing straight ahead
+// (oculus-touch-v3 grip offset matrices). Each array holds the grip-space X, Y
+// and Z axes in the tracking frame (-Z forward, +Y up, +X right): +X comes out
+// of the back of the right hand (and out of the palm of the left hand), +Y
+// points roughly toward the wrist and -Z toward the thumb.
+function gripQuat(columns) {
+  const m = new Matrix4().makeBasis(...columns.map((c) => V(...c)));
+  return new Quaternion().setFromRotationMatrix(m).normalize();
+}
+const QUEST_FORWARD_GRIP = Object.freeze({
+  left: gripQuat([
+    [0.9925461411476135, 2.0823669899527886e-8, -0.12186937034130096],
+    [0.08617465198040009, 0.7071067094802856, 0.701836109161377],
+    [0.08617466688156128, -0.7071067690849304, 0.7018360495567322],
+  ]),
+  right: gripQuat([
+    [0.9925461411476135, -8.329467959811154e-8, 0.12186941504478455],
+    [-0.08617465943098068, 0.7071066498756409, 0.7018361687660217],
+    [-0.08617471158504486, -0.7071068286895752, 0.7018359303474426],
+  ]),
+});
+
+// Anatomical directions of a hand in world space, read from the hand rig:
+// palm faces -Y of the anatomical frame, knuckles face -Z, +Z runs toward the
+// wrist and the thumb sits on the medial side (+X for the left hand, -X for
+// the right hand).
+function handFrame(model, side) {
+  const rig = model.arms[side].rig;
+  const q = rig.getWorldQuaternion(new Quaternion());
+  const medial = side === 'left' ? 1 : -1;
+  return {
+    rig,
+    palm: V(0, -1, 0).applyQuaternion(q),
+    back: V(0, 1, 0).applyQuaternion(q),
+    knuckles: V(0, 0, -1).applyQuaternion(q),
+    wrist: V(0, 0, 1).applyQuaternion(q),
+    thumb: V(medial, 0, 0).applyQuaternion(q),
+  };
+}
+
+function worldOffset(mesh, origin) {
+  return mesh.getWorldPosition(new Vector3()).sub(origin);
 }
 
 function assertGlued(p, m, eps = 1e-6) {
-  for (const side of ['left', 'right']) {
+  for (const side of SIDES) {
     const a = m.arms[side];
     const isLeft = side === 'left';
     const hand = isLeft ? p.lastLeftHandPosition : p.lastRightHandPosition;
     assert.ok(a.hand.position.distanceTo(hand) < eps, `${side} fist matches the physical hand`);
     const expectQuat = p.rotation.clone().multiply(isLeft ? p.leftLocalQuat : p.rightLocalQuat);
     assert.ok(a.hand.quaternion.angleTo(expectQuat) < 1e-6, `${side} fist follows the controller rotation`);
-    const wrist = WRIST_LOCAL.clone().applyQuaternion(expectQuat).add(hand);
+    const wrist = WRIST_LOCAL[side].clone().applyQuaternion(expectQuat).add(hand);
     assert.ok(a.wrist.distanceTo(wrist) < eps, `${side} wrist point`);
     assert.ok(Math.abs(a.length - a.wrist.distanceTo(a.shoulder)) < eps, `${side} arm length`);
-    // upper arm: shoulder -> elbow
-    assert.ok(a.upper.position.distanceTo(a.shoulder) < eps, `${side} upper arm starts at the shoulder`);
-    assert.ok(a.shoulderBall.position.distanceTo(a.shoulder) < eps, `${side} shoulder cap sits on the shoulder`);
-    assert.ok(segmentTip(a.upper).distanceTo(a.elbow) < 1e-6, `${side} upper arm reaches the elbow`);
-    assert.ok(a.elbowBall.position.distanceTo(a.elbow) < eps, `${side} elbow ball sits on the elbow`);
-    assert.ok(Math.abs(a.elbow.distanceTo(a.shoulder) - a.upperLength) < eps, `${side} upper arm length`);
-    assert.ok(Math.abs(a.upper.scale.y - a.upperLength) < eps, `${side} upper arm mesh is stretched to length`);
-    // forearm: elbow -> wrist
-    assert.ok(a.forearm.position.distanceTo(a.elbow) < eps, `${side} forearm starts at the elbow`);
-    assert.ok(segmentTip(a.forearm).distanceTo(wrist) < 1e-6, `${side} forearm reaches the wrist`);
-    assert.ok(Math.abs(a.elbow.distanceTo(a.wrist) - a.forearmLength) < eps, `${side} forearm length`);
-    assert.ok(Math.abs(a.forearm.scale.y - a.forearmLength) < eps, `${side} forearm mesh is stretched to length`);
+    // the single tube runs shoulder -> elbow -> wrist
+    assert.ok(a.elbow.distanceTo(a.shoulder) > 0.1, `${side} elbow is away from the shoulder`);
+    assert.ok(Math.abs(a.elbow.distanceTo(a.shoulder) - a.upperLength) < eps, `${side} upper arm reaches the elbow`);
+    assert.ok(Math.abs(a.elbow.distanceTo(a.wrist) - a.forearmLength) < eps, `${side} forearm reaches the wrist`);
+    assert.ok(Math.abs(a.upperLength + a.forearmLength - (a.elbow.distanceTo(a.shoulder) + a.elbow.distanceTo(a.wrist))) < eps, `${side} segment lengths`);
+    // geometry stays valid and smooth at this pose
+    const pos = a.geometry.attributes.position.array;
+    const nrm = a.geometry.attributes.normal.array;
+    for (let i = 0; i < pos.length; i++) {
+      assert.ok(Number.isFinite(pos[i]), `${side} arm position is finite`);
+      assert.ok(Number.isFinite(nrm[i]), `${side} arm normal is finite`);
+    }
+    for (let i = 0; i < nrm.length; i += 3) {
+      const len = Math.hypot(nrm[i], nrm[i + 1], nrm[i + 2]);
+      assert.ok(Math.abs(len - 1) < 1e-3, `${side} arm normal is unit length (${len})`);
+    }
+    const ringCount = a.ringRadii.length - 2;
+    for (let i = 1; i < ringCount; i++) {
+      const step = Math.hypot(
+        a.ringCenters[i * 3] - a.ringCenters[(i - 1) * 3],
+        a.ringCenters[i * 3 + 1] - a.ringCenters[(i - 1) * 3 + 1],
+        a.ringCenters[i * 3 + 2] - a.ringCenters[(i - 1) * 3 + 2],
+      );
+      assert.ok(step < 0.05, `${side} arm rings are evenly swept (${step.toFixed(3)} m)`);
+      assert.ok(Math.abs(a.ringRadii[i] - a.ringRadii[i - 1]) < 0.03, `${side} arm radius changes smoothly`);
+    }
+    const poleShoulder = V(a.ringCenters[ringCount * 3], a.ringCenters[ringCount * 3 + 1], a.ringCenters[ringCount * 3 + 2]);
+    const poleWrist = V(a.ringCenters[(ringCount + 1) * 3], a.ringCenters[(ringCount + 1) * 3 + 1], a.ringCenters[(ringCount + 1) * 3 + 2]);
+    const last = V(a.ringCenters[(ringCount - 1) * 3], a.ringCenters[(ringCount - 1) * 3 + 1], a.ringCenters[(ringCount - 1) * 3 + 2]);
+    // the rounded shoulder cap wraps the shoulder joint and the tube ends at the wrist
+    assert.ok(poleShoulder.distanceTo(a.shoulder) < 0.1, `${side} tube shoulder cap is centred on the shoulder`);
+    assert.ok(a.ringRadii[0] > 0 && a.ringRadii[ringCount - 1] > 0, `${side} cap and tip are rounded hoops`);
+    assert.ok(a.ringRadii[ringCount] === 0 && a.ringRadii[ringCount + 1] === 0, `${side} end poles close the tube`);
+    assert.ok(last.distanceTo(a.wrist) > 0.01 && last.distanceTo(a.wrist) < 0.06, `${side} rounded tip continues just past the wrist`);
+    let nearestWrist = Infinity;
+    for (let i = 0; i < ringCount; i++) {
+      nearestWrist = Math.min(nearestWrist, Math.hypot(
+        a.ringCenters[i * 3] - a.wrist.x,
+        a.ringCenters[i * 3 + 1] - a.wrist.y,
+        a.ringCenters[i * 3 + 2] - a.wrist.z,
+      ));
+    }
+    assert.ok(nearestWrist < 1e-4, `${side} tube passes through the wrist`);
+    assert.ok(poleWrist.distanceTo(a.wrist) > 0.03 && poleWrist.distanceTo(a.wrist) < 0.06, `${side} rounded wrist tip pokes past the wrist into the fist`);
   }
 }
 
@@ -49,7 +119,7 @@ test('shoulders sit beside the headset and follow head yaw only (no pitch/roll)'
   m.update(p);
   const head = p.headPosition();
   const yaw = new Euler().setFromQuaternion(p.headRotation(new Quaternion()), 'YXZ').y;
-  for (const side of ['left', 'right']) {
+  for (const side of SIDES) {
     const expect = SHOULDERS[side].clone().applyAxisAngle(V(0, 1, 0), yaw).add(head);
     assert.ok(m.arms[side].shoulder.distanceTo(expect) < 1e-9, `${side} shoulder position`);
   }
@@ -58,15 +128,21 @@ test('shoulders sit beside the headset and follow head yaw only (no pitch/roll)'
   assertGlued(p, m);
 });
 
-test('arms have an upper arm, a bent elbow and a forearm at any reach', () => {
+test('each arm is one seamless tube with a shoulder cap, a bent elbow and a wrist', () => {
   const p = new GorillaPlayer(buildWorld());
   const m = new GorillaModel();
+  // two arm tubes plus their two hand groups, no separate ball joints
+  assert.equal(m.root.children.length, 4, 'one mesh and one hand group per side');
+  for (const side of SIDES) {
+    const names = m.arms[side].hand.children[0].children.map((c) => c.name);
+    assert.ok(names.includes(`cuff-${side}`) && names.includes(`fist-${side}`), `${side} hand has a cuff and a fist`);
+  }
   p.setTracking(V(0, 1.6, 0), new Quaternion(),
     V(-0.2, 2.6, -0.1), Q(1.2, 0.3, 0), V(0.7, 0.9, 0.6), Q(-0.6, -0.4, 0.5));
   p.teleport(V(0, 1.6, 4), 0);
   m.update(p);
   assertGlued(p, m);
-  for (const side of ['left', 'right']) {
+  for (const side of SIDES) {
     const a = m.arms[side];
     // the elbow is a real joint off the straight shoulder->wrist line
     const line = a.wrist.clone().sub(a.shoulder).normalize();
@@ -122,4 +198,58 @@ test('shoving the floor: visual hands rest on the floor where the physics hands 
   assert.ok(Math.abs(m.arms.left.hand.position.y - 0.05) < 1e-3, 'visible fist rests on the floor');
   assert.ok(p.headPosition().y > 0.9, 'the body was pushed up by the arms');
   assertGlued(p, m);
+});
+
+test('palms face inward and the knuckles face forward in the default controller pose', () => {
+  const p = new GorillaPlayer(buildWorld());
+  const m = new GorillaModel();
+
+  // 1) Unrotated grip frame (the orientation the game starts with before any
+  // controller tracking arrives): +X right, +Y up toward the wrist, -Z toward
+  // the thumb. The palms must face each other, the backs of the hands outward.
+  p.setTracking(V(0, 1.6, 0), new Quaternion(),
+    V(-0.24, 1.2, -0.3), new Quaternion(), V(0.24, 1.2, -0.3), new Quaternion());
+  p.teleport(V(0, 1.6, 4), 0);
+  m.update(p);
+  for (const side of SIDES) {
+    const f = handFrame(m, side);
+    const inward = side === 'right' ? V(-1, 0, 0) : V(1, 0, 0);
+    assert.ok(f.palm.dot(inward) > 0.999, `${side} palm faces inward`);
+    assert.ok(f.back.dot(inward) < -0.999, `${side} back of the hand faces outward`);
+    assert.ok(f.knuckles.dot(V(0, -1, 0)) > 0.999, `${side} knuckles point along the fingers`);
+    assert.ok(f.thumb.dot(V(0, 0, -1)) > 0.999, `${side} thumb sits on the thumb side of the grip`);
+    assert.ok(WRIST_LOCAL[side].clone().dot(f.wrist) > 0.02, `${side} wrist point lies on the wrist side`);
+    // the sculpted hand parts sit where the anatomical frame says
+    const handPos = m.arms[side].handPos;
+    assert.ok(worldOffset(f.rig.getObjectByName(`thumb-${side}`), handPos).dot(f.thumb) > 0.03, `${side} thumb mesh on the thumb side`);
+    for (let i = 0; i < 4; i++) {
+      assert.ok(worldOffset(f.rig.getObjectByName(`knuckle-${side}-${i}`), handPos).dot(f.knuckles) > 0.04, `${side} knuckle ${i} mesh in front`);
+    }
+    assert.ok(worldOffset(f.rig.getObjectByName(`cuff-${side}`), handPos).dot(f.wrist) > 0.03, `${side} cuff mesh on the wrist side`);
+  }
+
+  // 2) Controllers pointing straight ahead as held on a Quest: fingertips
+  // forward-down, thumbs up and in, the back of the right hand to the right
+  // and the back of the left hand to the left, so the two palms face each other.
+  p.setTracking(V(0, 1.6, 0), new Quaternion(),
+    V(-0.24, 1.15, -0.35), QUEST_FORWARD_GRIP.left, V(0.24, 1.15, -0.35), QUEST_FORWARD_GRIP.right);
+  p.teleport(V(0, 1.6, 4), 0);
+  m.update(p);
+  assertGlued(p, m);
+  const palms = {};
+  for (const side of SIDES) {
+    const f = handFrame(m, side);
+    const inward = side === 'right' ? V(-1, 0, 0) : V(1, 0, 0);
+    palms[side] = f.palm;
+    assert.ok(f.palm.dot(inward) > 0.9, `${side} palm faces inward (${f.palm.dot(inward).toFixed(2)})`);
+    assert.ok(f.back.dot(inward) < -0.9, `${side} back of the hand faces outward`);
+    assert.ok(f.knuckles.dot(V(0, 0, -1)) > 0.55, `${side} knuckles face forward`);
+    assert.ok(f.thumb.dot(V(0, 1, 0)) > 0.55, `${side} thumb is on the upper side`);
+    assert.ok(f.wrist.dot(V(0, 0, 1)) > 0.55, `${side} wrist points back toward the arm`);
+    const handPos = m.arms[side].handPos;
+    const thumbPos = worldOffset(f.rig.getObjectByName(`thumb-${side}`), handPos);
+    assert.ok(thumbPos.dot(f.thumb) > 0.03 && thumbPos.y > 0, `${side} thumb sits on the inner/upper side of the fist`);
+  }
+  // the two palms face each other
+  assert.ok(palms.right.dot(V(-1, 0, 0)) > 0.9 && palms.left.dot(V(1, 0, 0)) > 0.9, 'palms face each other');
 });
