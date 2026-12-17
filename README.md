@@ -59,7 +59,7 @@ Staircase of blocks · 3 m climbing wall · 7 m tower with ledges (goal) · 20°
 ```sh
 npm install
 npx playwright install chromium
-npm test           # 22 Node tests (19 physics/locomotion + 3 model), no browser needed
+npm test           # 23 Node tests (19 physics/locomotion + 4 model), no browser needed
 npm run test:e2e   # real Chromium + Quest 2 emulator (IWER): 18-19 checks, 0 console errors
 ```
 - **Unit tests**: sphere casts checked against brute force; 1:1 lift when pushing down; jump capped at exactly 6.5 m/s; running; wall climbing; one hand carrying the whole body on a ledge; arm length; unsticking; snap turn; slide factors; plus fuzzing on the real map (chaotic movement, sprinting into every obstacle, irregular frame rates) that checks hands and head never enter geometry and the player never leaves the arena.
