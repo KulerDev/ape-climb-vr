@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GorillaPlayer } from './player.js';
 import { buildWorld, SPAWN, SPAWN_YAW, KILL_Y } from './map.js';
+import { GorillaModel } from './model.js';
 
 // ---------- renderer / scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -69,12 +70,9 @@ for (const box of world.boxes) {
 const player = new GorillaPlayer(world);
 const goalBoxes = world.boxes.filter(b => b.data.goal);
 
-const handGeo = new THREE.SphereGeometry(player.p.minimumRaycastDistance, 20, 14);
-const handMat = new THREE.MeshLambertMaterial({ color: 0x3b2a20 });
-const leftHand = new THREE.Mesh(handGeo, handMat);
-const rightHand = new THREE.Mesh(handGeo, handMat);
-scene.add(leftHand, rightHand);
-leftHand.visible = rightHand.visible = false;
+// first-person gorilla arms (visible while in VR)
+const model = new GorillaModel();
+scene.add(model.root);
 
 // ---------- sign (instructions + timer) ----------
 const signCanvas = document.createElement('canvas');
@@ -190,7 +188,7 @@ async function enterVR() {
   s.addEventListener('end', () => {
     session = null;
     btn.textContent = 'ENTER VR';
-    leftHand.visible = rightHand.visible = false;
+    model.setVisible(false);
     state.started = false;
   });
   s.addEventListener('inputsourceschange', refreshInputs);
@@ -258,7 +256,7 @@ function xrFrame(time, frame) {
     state.started = true;
     respawn();
     state.lastTime = time;
-    leftHand.visible = rightHand.visible = true;
+    model.setVisible(true);
     return;
   }
   const dt = Math.min(Math.max((time - state.lastTime) / 1000, 1 / 1000), 1 / 20);
@@ -304,8 +302,7 @@ renderer.setAnimationLoop((time, frame) => {
   dolly.position.copy(player.position);
   dolly.quaternion.copy(player.rotation);
   if (!renderer.xr.isPresenting) { dolly.position.set(0, 0, 0); dolly.quaternion.identity(); }
-  leftHand.position.copy(player.lastLeftHandPosition);
-  rightHand.position.copy(player.lastRightHandPosition);
+  if (renderer.xr.isPresenting) model.update(player);
   if (state.timerRunning && time - lastSign > 100) { lastSign = time; drawSign(); }
   renderer.render(scene, camera);
 });
@@ -318,4 +315,4 @@ window.addEventListener('resize', () => {
 });
 
 // exposed for automated tests / debugging
-window.__game = { THREE, player, world, state, renderer, respawn, get session() { return session; } };
+window.__game = { THREE, player, world, state, renderer, scene, camera, model, respawn, get session() { return session; } };
