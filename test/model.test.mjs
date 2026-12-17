@@ -53,13 +53,14 @@ function worldOffset(mesh, origin) {
 }
 
 function assertGlued(p, m, eps = 1e-6) {
+  m.root.updateMatrixWorld(true);
   for (const side of SIDES) {
     const a = m.arms[side];
     const isLeft = side === 'left';
     const hand = isLeft ? p.lastLeftHandPosition : p.lastRightHandPosition;
-    assert.ok(a.hand.position.distanceTo(hand) < eps, `${side} fist matches the physical hand`);
+    assert.ok(a.hand.position.distanceTo(hand) < eps, `${side} hand matches the physical hand`);
     const expectQuat = p.rotation.clone().multiply(isLeft ? p.leftLocalQuat : p.rightLocalQuat);
-    assert.ok(a.hand.quaternion.angleTo(expectQuat) < 1e-6, `${side} fist follows the controller rotation`);
+    assert.ok(a.hand.quaternion.angleTo(expectQuat) < 1e-6, `${side} hand follows the controller rotation`);
     const wrist = WRIST_LOCAL[side].clone().applyQuaternion(expectQuat).add(hand);
     assert.ok(a.wrist.distanceTo(wrist) < eps, `${side} wrist point`);
     assert.ok(Math.abs(a.length - a.wrist.distanceTo(a.shoulder)) < eps, `${side} arm length`);
@@ -106,7 +107,18 @@ function assertGlued(p, m, eps = 1e-6) {
       ));
     }
     assert.ok(nearestWrist < 1e-4, `${side} tube passes through the wrist`);
-    assert.ok(poleWrist.distanceTo(a.wrist) > 0.03 && poleWrist.distanceTo(a.wrist) < 0.06, `${side} rounded wrist tip pokes past the wrist into the fist`);
+    assert.ok(poleWrist.distanceTo(a.wrist) > 0.03 && poleWrist.distanceTo(a.wrist) < 0.06, `${side} rounded wrist tip continues past the wrist into the palm`);
+    // the rounded tube tip sits inside the palm mesh, so the hand is fused to
+    // the forearm with no gap at the wrist
+    const palm = a.rig.getObjectByName(`palm-${side}`);
+    const local = palm.worldToLocal(poleWrist.clone());
+    const box = palm.geometry.boundingBox;
+    assert.ok(
+      local.x > box.min.x && local.x < box.max.x
+      && local.y > box.min.y && local.y < box.max.y
+      && local.z > box.min.z && local.z < box.max.z,
+      `${side} forearm tip ends inside the palm`,
+    );
   }
 }
 
@@ -134,8 +146,11 @@ test('each arm is one seamless tube with a shoulder cap, a bent elbow and a wris
   // two arm tubes plus their two hand groups, no separate ball joints
   assert.equal(m.root.children.length, 4, 'one mesh and one hand group per side');
   for (const side of SIDES) {
-    const names = m.arms[side].hand.children[0].children.map((c) => c.name);
-    assert.ok(names.includes(`cuff-${side}`) && names.includes(`fist-${side}`), `${side} hand has a cuff and a fist`);
+    const names = m.arms[side].rig.children.map((c) => c.name);
+    assert.ok(names.includes(`palm-${side}`), `${side} hand has a palm`);
+    assert.equal(names.filter((n) => n.startsWith(`finger-pivot-${side}-`)).length, 3, `${side} hand has three fingers`);
+    assert.ok(names.includes(`thumb-pivot-${side}`), `${side} hand has a thumb`);
+    assert.ok(!names.some((n) => n.startsWith('cuff-') || n.startsWith('fist-')), `${side} hand has no separate cuff or fist blob`);
   }
   p.setTracking(V(0, 1.6, 0), new Quaternion(),
     V(-0.2, 2.6, -0.1), Q(1.2, 0.3, 0), V(0.7, 0.9, 0.6), Q(-0.6, -0.4, 0.5));
@@ -195,12 +210,12 @@ test('shoving the floor: visual hands rest on the floor where the physics hands 
   }
   assert.ok(p.wasLeftHandTouching && p.wasRightHandTouching, 'both hands touch the floor');
   assert.ok(Math.abs(p.lastLeftHandPosition.y - 0.05) < 1e-3, 'physics hand stays one radius above the floor');
-  assert.ok(Math.abs(m.arms.left.hand.position.y - 0.05) < 1e-3, 'visible fist rests on the floor');
+  assert.ok(Math.abs(m.arms.left.hand.position.y - 0.05) < 1e-3, 'visible hand rests on the floor');
   assert.ok(p.headPosition().y > 0.9, 'the body was pushed up by the arms');
   assertGlued(p, m);
 });
 
-test('palms face inward and the knuckles face forward in the default controller pose', () => {
+test('palms face inward and the fingers point forward in the default controller pose', () => {
   const p = new GorillaPlayer(buildWorld());
   const m = new GorillaModel();
 
@@ -221,11 +236,11 @@ test('palms face inward and the knuckles face forward in the default controller 
     assert.ok(WRIST_LOCAL[side].clone().dot(f.wrist) > 0.02, `${side} wrist point lies on the wrist side`);
     // the sculpted hand parts sit where the anatomical frame says
     const handPos = m.arms[side].handPos;
-    assert.ok(worldOffset(f.rig.getObjectByName(`thumb-${side}`), handPos).dot(f.thumb) > 0.03, `${side} thumb mesh on the thumb side`);
-    for (let i = 0; i < 4; i++) {
-      assert.ok(worldOffset(f.rig.getObjectByName(`knuckle-${side}-${i}`), handPos).dot(f.knuckles) > 0.04, `${side} knuckle ${i} mesh in front`);
+    assert.ok(worldOffset(f.rig.getObjectByName(`thumb-pivot-${side}`), handPos).dot(f.thumb) > 0.04, `${side} thumb grows from the thumb side`);
+    for (let i = 0; i < 3; i++) {
+      assert.ok(worldOffset(f.rig.getObjectByName(`finger-${side}-${i}`), handPos).dot(f.knuckles) > 0.04, `${side} finger ${i} reaches forward`);
     }
-    assert.ok(worldOffset(f.rig.getObjectByName(`cuff-${side}`), handPos).dot(f.wrist) > 0.03, `${side} cuff mesh on the wrist side`);
+    assert.ok(worldOffset(f.rig.getObjectByName(`palm-${side}`), handPos).length() < 0.01, `${side} palm is centred on the physical hand`);
   }
 
   // 2) Controllers pointing straight ahead as held on a Quest: fingertips
@@ -247,9 +262,65 @@ test('palms face inward and the knuckles face forward in the default controller 
     assert.ok(f.thumb.dot(V(0, 1, 0)) > 0.55, `${side} thumb is on the upper side`);
     assert.ok(f.wrist.dot(V(0, 0, 1)) > 0.55, `${side} wrist points back toward the arm`);
     const handPos = m.arms[side].handPos;
-    const thumbPos = worldOffset(f.rig.getObjectByName(`thumb-${side}`), handPos);
-    assert.ok(thumbPos.dot(f.thumb) > 0.03 && thumbPos.y > 0, `${side} thumb sits on the inner/upper side of the fist`);
+    const thumbBase = worldOffset(f.rig.getObjectByName(`thumb-pivot-${side}`), handPos);
+    assert.ok(thumbBase.dot(f.thumb) > 0.04 && thumbBase.y > 0, `${side} thumb sits on the inner/upper side of the palm`);
   }
   // the two palms face each other
   assert.ok(palms.right.dot(V(-1, 0, 0)) > 0.9 && palms.left.dot(V(1, 0, 0)) > 0.9, 'palms face each other');
+});
+
+test('each hand is a flat gorilla palm with three fingers and one big thumb fused to the forearm', () => {
+  const p = new GorillaPlayer(buildWorld());
+  const m = new GorillaModel();
+  p.setTracking(V(0, 1.6, 0), new Quaternion(),
+    V(-0.24, 1.15, -0.35), QUEST_FORWARD_GRIP.left, V(0.24, 1.15, -0.35), QUEST_FORWARD_GRIP.right);
+  p.teleport(V(0, 1.6, 4), 0);
+  m.update(p);
+  m.root.updateMatrixWorld(true);
+  for (const side of SIDES) {
+    const a = m.arms[side];
+    const rig = a.rig;
+    const f = handFrame(m, side);
+    const palm = rig.getObjectByName(`palm-${side}`);
+    assert.ok(palm && palm.isMesh, `${side} palm mesh exists`);
+    assert.equal(rig.children.filter((c) => c.name.startsWith(`finger-pivot-${side}-`)).length, 3, `${side} exactly three front fingers`);
+    assert.equal(rig.children.filter((c) => c.name === `thumb-pivot-${side}`).length, 1, `${side} exactly one thumb`);
+    assert.equal(rig.children.length, 5, `${side} hand is palm + three finger pivots + thumb pivot`);
+    assert.ok(!rig.getObjectByName(`cuff-${side}`), `${side} no separate fur cuff at the wrist`);
+
+    // the palm slab is broad and flat through the front half, while the heel
+    // stays round and thick enough to wrap the forearm tube
+    const geo = palm.geometry;
+    geo.computeBoundingBox();
+    const size = geo.boundingBox.getSize(new Vector3());
+    assert.ok(size.x > 0.09 && size.z > 0.11, `${side} palm is hand-sized (${size.x.toFixed(3)} x ${size.z.toFixed(3)} m)`);
+    const pos = geo.attributes.position.array;
+    let frontHalfThick = 0;
+    let heelThick = 0;
+    for (let i = 0; i < pos.length; i += 3) {
+      const z = pos[i + 2];
+      const thick = Math.abs(pos[i + 1]) * 2;
+      if (z < 0.015) frontHalfThick = Math.max(frontHalfThick, thick);
+      if (z > 0.04) heelThick = Math.max(heelThick, thick);
+    }
+    assert.ok(frontHalfThick < 0.6 * size.x, `${side} palm is flat (${frontHalfThick.toFixed(3)} m thick vs ${size.x.toFixed(3)} m wide)`);
+    assert.ok(heelThick > 1.3 * frontHalfThick, `${side} palm heel is rounder than the flat palm`);
+
+    // fingers protrude well beyond the front edge of the palm and the big
+    // thumb sticks out on the medial side
+    const tips = [];
+    for (let i = 0; i < 3; i++) {
+      const finger = rig.getObjectByName(`finger-${side}-${i}`);
+      const offset = worldOffset(finger, a.handPos);
+      const forward = offset.dot(f.knuckles);
+      assert.ok(forward > 0.08, `${side} finger ${i} extends forward (${forward.toFixed(3)} m)`);
+      tips.push(forward);
+    }
+    assert.ok(tips[1] > tips[0] && tips[1] > tips[2], `${side} middle finger is the longest`);
+    const thumb = rig.getObjectByName(`thumb-${side}`);
+    const thumbBase = worldOffset(rig.getObjectByName(`thumb-pivot-${side}`), a.handPos);
+    assert.ok(thumbBase.dot(f.thumb) > 0.04, `${side} thumb starts on the medial side`);
+    assert.ok(thumb.getWorldPosition(new Vector3()).sub(a.handPos).dot(f.thumb) > 0.02, `${side} thumb mesh lies on the medial side`);
+    assert.ok(worldOffset(thumb, a.handPos).dot(f.knuckles) > 0.03, `${side} thumb points forward alongside the palm`);
+  }
 });

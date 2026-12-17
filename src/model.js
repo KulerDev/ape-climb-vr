@@ -9,14 +9,18 @@
 //
 // The hands are drawn exactly where the locomotion code keeps the physical
 // hands (player.lastLeft/RightHandPosition), so what you see is what you push
-// off with. The fist meshes are modelled in an anatomical hand frame (x across
-// the knuckles, y out of the back of the hand, z toward the wrist) and are
-// rigged into the controller's WebXR grip space, where the palm faces inward
-// and the knuckles face forward when the controller is held naturally.
+// off with. Each hand is a flat gorilla palm with three front fingers and one
+// large thumb, modelled in an anatomical hand frame (x across the knuckles,
+// y out of the back of the hand, z toward the wrist) and rigged into the
+// controller's WebXR grip space, where the palm faces inward and the fingers
+// face forward when the controller is held naturally. The forearm tube runs
+// past the wrist point into the heel of the palm and ends inside it, so the
+// hand is the end of the arm rather than a separate piece: there is no cuff
+// or gap at the wrist, and the palm always wraps the arm tip.
 import {
-  BufferAttribute, BufferGeometry, CanvasTexture, DynamicDrawUsage, Euler, Group,
-  Matrix4, Mesh, MeshLambertMaterial, Quaternion, RepeatWrapping, SRGBColorSpace,
-  SphereGeometry, Vector3,
+  BufferAttribute, BufferGeometry, CanvasTexture, CapsuleGeometry, DynamicDrawUsage,
+  Euler, Group, Matrix4, Mesh, MeshLambertMaterial, Quaternion, RepeatWrapping,
+  SRGBColorSpace, Vector3,
 } from 'three';
 
 const Y_AXIS = new Vector3(0, 1, 0);
@@ -30,7 +34,9 @@ export const SHOULDERS = Object.freeze({
   right: Object.freeze(new Vector3(0.205, -0.075, 0.040)),
 });
 
-// Where the arm ends inside the fist, in WebXR grip space (metres).
+// Where the forearm tube meets the heel of the palm, in WebXR grip space
+// (metres). The tube continues past this point along the forearm and ends
+// inside the palm mesh (see TIP_RINGS), so the wrist is always overlapped.
 //
 // Grip space is not mirrored between hands: its +X axis points out of the back
 // of the right hand and out of the palm of the left hand (equivalently, the
@@ -83,9 +89,9 @@ const FOREARM_RADIUS_PROFILE = [
   [0.00, 0.0595],
   [0.14, 0.0635],
   [0.33, 0.0615],
-  [0.56, 0.0560],
-  [0.80, 0.0500],
-  [1.00, 0.0440],
+  [0.56, 0.0550],
+  [0.80, 0.0460],
+  [1.00, 0.0370],
 ];
 
 function makeRadiusCurve(points) {
@@ -136,6 +142,137 @@ const upperRadius = makeRadiusCurve(UPPER_RADIUS_PROFILE);
 const forearmRadius = makeRadiusCurve(FOREARM_RADIUS_PROFILE);
 const SHOULDER_RADIUS = upperRadius(0);
 const WRIST_RADIUS = forearmRadius(1);
+
+// Hand proportions in the anatomical hand frame (metres). The palm is a flat,
+// rounded superellipse slab lofted from the wrist heel (+z, thick and round so
+// it encloses the end of the forearm tube) to the knuckle edge (-z, thin and
+// broad). Three fingers grow out of the front edge and a large thumb lies on
+// the medial side of the palm.
+const PALM_HEEL_Z = 0.068;
+const PALM_FRONT_Z = -0.058;
+const PALM_RINGS = 22;
+const PALM_RADIAL_SEGMENTS = 28;
+const PALM_EXPONENT = 2.5; // >2 turns the ellipse into a rounded slab
+const PALM_WIDTH_PROFILE = [
+  [0.00, 0.012],
+  [0.05, 0.030],
+  [0.12, 0.040],
+  [0.22, 0.046],
+  [0.38, 0.049],
+  [0.58, 0.051],
+  [0.78, 0.051],
+  [0.90, 0.047],
+  [0.97, 0.036],
+  [1.00, 0.016],
+];
+const PALM_THICKNESS_PROFILE = [
+  [0.00, 0.010],
+  [0.05, 0.028],
+  [0.12, 0.038],
+  [0.22, 0.041],
+  [0.32, 0.036],
+  [0.46, 0.029],
+  [0.62, 0.0235],
+  [0.80, 0.0195],
+  [0.92, 0.0175],
+  [1.00, 0.009],
+];
+const palmWidth = makeRadiusCurve(PALM_WIDTH_PROFILE);
+const palmThickness = makeRadiusCurve(PALM_THICKNESS_PROFILE);
+
+// Three front fingers: [x across the palm, straight capsule length]. The outer
+// fingers are a little shorter and splay outwards; every finger curls gently
+// toward the palm side (-y).
+const FINGERS = Object.freeze([
+  Object.freeze({ x: -0.032, straight: 0.055 }),
+  Object.freeze({ x: 0.0, straight: 0.067 }),
+  Object.freeze({ x: 0.032, straight: 0.055 }),
+]);
+const FINGER_RADIUS = 0.0155;
+const FINGER_CURL = 0.14; // radians toward the palm
+const FINGER_SPLAY = 2.0; // radians of outward splay per metre of |x|
+const FINGER_BASE_Z = -0.040; // embedded inside the front of the palm
+
+// One large thumb on the medial side (+x for the left hand, -x for the right),
+// angled across the front of the palm.
+const THUMB_RADIUS = 0.0200;
+const THUMB_STRAIGHT = 0.052;
+const THUMB_CURL = 0.24; // radians toward the palm
+const THUMB_SPLAY = 0.42; // radians inward across the palm
+const THUMB_BASE = Object.freeze({ x: 0.050, y: 0.000, z: -0.014 });
+
+function makePalmGeometry() {
+  const ringStride = PALM_RADIAL_SEGMENTS;
+  const ringVertices = PALM_RINGS * ringStride;
+  const poleHeel = ringVertices;
+  const poleFront = ringVertices + 1;
+  const positions = new Float32Array((ringVertices + 2) * 3);
+  const indices = [];
+  const exp = 2 / PALM_EXPONENT;
+  for (let i = 0; i < PALM_RINGS; i++) {
+    const t = i / (PALM_RINGS - 1);
+    const z = PALM_HEEL_Z + (PALM_FRONT_Z - PALM_HEEL_Z) * t;
+    const w = palmWidth(t);
+    const h = palmThickness(t);
+    for (let j = 0; j < ringStride; j++) {
+      const a = (j / ringStride) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const o = (i * ringStride + j) * 3;
+      positions[o] = w * Math.sign(ca) * Math.pow(Math.abs(ca), exp);
+      positions[o + 1] = h * Math.sign(sa) * Math.pow(Math.abs(sa), exp);
+      positions[o + 2] = z;
+    }
+  }
+  const ph = poleHeel * 3;
+  positions[ph] = 0;
+  positions[ph + 1] = 0;
+  positions[ph + 2] = PALM_HEEL_Z + 0.008;
+  const pf = poleFront * 3;
+  positions[pf] = 0;
+  positions[pf + 1] = 0;
+  positions[pf + 2] = PALM_FRONT_Z - 0.006;
+  // rounded heel cap (+z)
+  for (let j = 0; j < ringStride; j++) {
+    indices.push(poleHeel, j, (j + 1) % ringStride);
+  }
+  // side walls, wound so the normals face outwards
+  for (let j = 0; j < ringStride; j++) {
+    const j1 = (j + 1) % ringStride;
+    for (let i = 0; i < PALM_RINGS - 1; i++) {
+      const r0 = i * ringStride;
+      const r1 = (i + 1) * ringStride;
+      indices.push(r0 + j, r1 + j, r0 + j1);
+      indices.push(r0 + j1, r1 + j, r1 + j1);
+    }
+  }
+  // rounded knuckle edge cap (-z)
+  const last = (PALM_RINGS - 1) * ringStride;
+  for (let j = 0; j < ringStride; j++) {
+    indices.push(poleFront, last + ((j + 1) % ringStride), last + j);
+  }
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  return geo;
+}
+
+const PALM_GEO = makePalmGeometry();
+const FINGER_GEOS = FINGERS.map(({ straight }) => new CapsuleGeometry(FINGER_RADIUS, straight, 5, 14));
+const THUMB_GEO = new CapsuleGeometry(THUMB_RADIUS, THUMB_STRAIGHT, 5, 16);
+
+// Builds one finger/thumb: a capsule that starts at the pivot and points down
+// the palm (-z) with a gentle curl toward the palm side (-y). The pivot's yaw
+// splays it sideways.
+function makeDigitMesh(geo, radius, straight, curl, material) {
+  const total = straight + 2 * radius;
+  const mesh = new Mesh(geo, material);
+  mesh.rotation.x = -Math.PI / 2 - curl;
+  mesh.position.set(0, -Math.sin(curl) * total * 0.5, -Math.cos(curl) * total * 0.5);
+  return mesh;
+}
 
 // How far before/after the elbow the rounded corner starts and ends (metres).
 const ELBOW_ROUNDING = 0.085;
@@ -243,7 +380,7 @@ function buildArmIndex() {
       idx.push(r0 + j + 1, r1 + j + 1, r1 + j);
     }
   }
-  // rounded wrist tip hidden inside the fist
+  // rounded wrist tip buried inside the palm
   const last = (RING_COUNT - 1) * RING_STRIDE;
   for (let j = 0; j < RADIAL_SEGMENTS; j++) {
     idx.push(POLE_WRIST, last + j, last + j + 1);
@@ -302,7 +439,7 @@ export class GorillaModel {
     const furTex = makeFurTexture();
     this.furMat = new MeshLambertMaterial({ color: FUR_COLOR, map: furTex });
     this.handMat = new MeshLambertMaterial({ color: HAND_COLOR });
-    this.blobGeo = new SphereGeometry(1, 24, 16);
+    this.palmGeo = PALM_GEO;
 
     this.arms = {};
     for (const side of SIDES) {
@@ -332,45 +469,46 @@ export class GorillaModel {
     rig.name = `hand-rig-${side}`;
     rig.quaternion.copy(HAND_RIG_QUAT[side]);
 
-    // slim fur cuff wrapping the wrist where the forearm disappears into the
-    // fist; it sits behind the knuckles so the fist stays visible from the
-    // player's own point of view
-    const cuff = new Mesh(this.blobGeo, this.furMat);
-    cuff.name = `cuff-${side}`;
-    cuff.position.set(0, 0.001, 0.056);
-    cuff.scale.set(0.053, 0.050, 0.034);
-
-    // the fist: one rounded mass around the physical hand sphere (r = 0.05 m),
-    // a little oversized like a gorilla hand so it reads clearly in front of
-    // the fur cuff from the player's own point of view
-    const fist = new Group();
-    fist.name = `fist-${side}`;
-    fist.scale.setScalar(1.12);
-    const palm = new Mesh(this.blobGeo, this.handMat);
+    // flat gorilla palm: its rounded heel (+z) wraps the end of the forearm
+    // tube, which reaches past the wrist point and disappears inside it.
+    // The arm axis sits 2 mm toward the back of the hand (grip +Y offset),
+    // so the palm shares that small offset.
+    const palm = new Mesh(this.palmGeo, this.handMat);
     palm.name = `palm-${side}`;
-    palm.position.set(0, -0.001, -0.008);
-    palm.scale.set(0.054, 0.048, 0.062);
-    fist.add(palm);
+    palm.position.set(0, 0.002, 0);
+    rig.add(palm);
 
-    // knuckles across the front-top of the fist
-    for (let i = 0; i < 4; i++) {
-      const knuckle = new Mesh(this.blobGeo, this.handMat);
-      knuckle.name = `knuckle-${side}-${i}`;
-      knuckle.position.set((i - 1.5) * 0.023, 0.018, -0.054);
-      knuckle.scale.set(0.0205, 0.0195, 0.022);
-      fist.add(knuckle);
+    // three fingers emerging from the front edge of the palm, the outer ones
+    // fanned outwards and the middle one slightly longer
+    for (let i = 0; i < FINGERS.length; i++) {
+      const finger = makeDigitMesh(
+        FINGER_GEOS[i], FINGER_RADIUS, FINGERS[i].straight, FINGER_CURL, this.handMat,
+      );
+      finger.name = `finger-${side}-${i}`;
+      const pivot = new Group();
+      pivot.name = `finger-pivot-${side}-${i}`;
+      pivot.position.set(FINGERS[i].x, 0.002, FINGER_BASE_Z);
+      pivot.rotation.y = -FINGERS[i].x * FINGER_SPLAY;
+      pivot.add(finger);
+      rig.add(pivot);
     }
 
-    // thumb on the inner (thumb) side, lying across the curled fingers
+    // big thumb on the medial side (+x left / -x right), lying across the
+    // palm side and pointing forward inwards
     const medial = side === 'left' ? 1 : -1;
-    const thumb = new Mesh(this.blobGeo, this.handMat);
+    const thumb = makeDigitMesh(
+      THUMB_GEO, THUMB_RADIUS, THUMB_STRAIGHT, THUMB_CURL, this.handMat,
+    );
     thumb.name = `thumb-${side}`;
-    thumb.position.set(medial * 0.041, 0.012, -0.024);
-    thumb.scale.set(0.021, 0.024, 0.042);
-    thumb.rotation.y = medial * 0.45;
-    fist.add(thumb);
+    const thumbPivot = new Group();
+    thumbPivot.name = `thumb-pivot-${side}`;
+    thumbPivot.position.set(
+      medial * THUMB_BASE.x, THUMB_BASE.y + 0.002, THUMB_BASE.z,
+    );
+    thumbPivot.rotation.y = medial * THUMB_SPLAY;
+    thumbPivot.add(thumb);
+    rig.add(thumbPivot);
 
-    rig.add(cuff, fist);
     hand.add(rig);
 
     return {
@@ -549,7 +687,8 @@ export class GorillaModel {
       );
     }
 
-    // rounded tip past the wrist, hidden inside the fist
+    // rounded tip past the wrist, buried inside the heel of the palm so the
+    // hand is always fused to the forearm
     for (let k = 1; k <= TIP_RINGS; k++) {
       const alpha = (k / (TIP_RINGS + 1)) * (Math.PI / 2);
       const axial = WRIST_RADIUS * Math.sin(alpha);
