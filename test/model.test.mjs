@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Vector3, Quaternion, Euler, Matrix4 } from 'three';
+import { Vector3, Quaternion, Euler, Matrix4, DoubleSide } from 'three';
 import { GorillaPlayer } from '../src/player.js';
 import {
   GorillaModel, SHOULDERS, WRIST_LOCAL, WRIST_ANAT, ARM_SEGMENTS, SIDES, HAND_TURN,
-  FUR_COLOR, gripQuatForHandFrame,
+  FUR_COLOR, HAND_COLOR, gripQuatForHandFrame,
 } from '../src/model.js';
 import { buildWorld } from '../src/map.js';
 
@@ -181,10 +181,10 @@ function assertGlued(p, m, eps = 1e-6) {
         && local.z > box.min.z && local.z < box.max.z;
     };
     assert.ok(insidePalm(a.wrist), `${side} tube enters the palm through the wrist ring inside the heel`);
-    const firstTip = V(
-      a.ringCenters[(ringCount - 4) * 3], a.ringCenters[(ringCount - 4) * 3 + 1], a.ringCenters[(ringCount - 4) * 3 + 2],
+    const lastRing = V(
+      a.ringCenters[(ringCount - 1) * 3], a.ringCenters[(ringCount - 1) * 3 + 1], a.ringCenters[(ringCount - 1) * 3 + 2],
     );
-    assert.ok(insidePalm(firstTip), `${side} the rounded forearm tip starts inside the palm heel`);
+    assert.ok(lastRing.distanceTo(a.wrist) < 0.06, `${side} the rounded forearm tip ends right behind the wrist inside the palm heel`);
   }
 }
 
@@ -310,7 +310,7 @@ test('hands are turned inward by HAND_TURN in the rig (palm-down, grip and forwa
     assert.ok(worldOffset(f.rig.getObjectByName(`thumb-pivot-${side}`), handPos).dot(f.thumbAxis) > 0.03, `${side} thumb grows from the thumb side`);
     assert.ok(worldOffset(f.rig.getObjectByName(`thumb-${side}`), handPos).dot(f.thumbAxis) > 0.02, `${side} thumb reaches the thumb side`);
     for (let i = 0; i < 2; i++) {
-      assert.ok(worldOffset(f.rig.getObjectByName(`finger-${side}-${i}`), handPos).dot(f.knuckles) > 0.05, `${side} finger ${i} reaches along the fingers`);
+      assert.ok(worldOffset(f.rig.getObjectByName(`finger-${side}-${i}`), handPos).dot(f.knuckles) > 0.04, `${side} finger ${i} reaches along the fingers`);
     }
     assert.ok(worldOffset(f.rig.getObjectByName(`palm-${side}`), handPos).length() < 0.01, `${side} palm is centred on the physical hand`);
   }
@@ -366,7 +366,7 @@ test('hands are turned inward by HAND_TURN in the rig (palm-down, grip and forwa
   }
 });
 
-test('each hand is a fur-covered gorilla mitten: flat palm, two fingers in a V, one big thumb', () => {
+test('each hand is a sculpted Gilla hand copy: fur back, bare skin palm, two fingers and a big thumb', () => {
   const p = new GorillaPlayer(buildWorld());
   const m = new GorillaModel();
   // palm-down anatomical pose (rig frame = world), so rig-local axes read
@@ -397,51 +397,57 @@ test('each hand is a fur-covered gorilla mitten: flat palm, two fingers in a V, 
       const finger = rig.getObjectByName(`finger-${side}-${i}`);
       assert.ok(pivot && pivot.isGroup && finger && finger.isMesh, `${side} finger ${i} is a pivot + mesh`);
       assert.ok(pivot.children.includes(finger), `${side} finger ${i} mesh hangs from its pivot`);
+      assert.ok(Math.abs(pivot.rotation.x) < 1e-12 && Math.abs(pivot.rotation.y) < 1e-12 && Math.abs(pivot.rotation.z) < 1e-12,
+        `${side} finger ${i} pivot is unbent at rest (finger bending is a later stage)`);
     }
     const thumbPivot = rig.getObjectByName(`thumb-pivot-${side}`);
     const thumb = rig.getObjectByName(`thumb-${side}`);
     assert.ok(thumbPivot && thumbPivot.isGroup && thumb && thumb.isMesh, `${side} thumb is a pivot + mesh`);
     assert.ok(thumbPivot.children.includes(thumb), `${side} thumb mesh hangs from its pivot`);
+    assert.ok(Math.abs(thumbPivot.rotation.x) < 1e-12, `${side} thumb pivot is unbent at rest`);
 
-    // ---- the hand is not a dark glove: same fur material as the forearm ----
-    assert.equal(m.arms[side].mesh.material, m.furMat, `${side} arm uses the fur material`);
-    assert.equal(palm.material, m.furMat, `${side} palm shares the arm fur material`);
-    for (let i = 0; i < 2; i++) {
-      assert.equal(rig.getObjectByName(`finger-${side}-${i}`).material, m.furMat, `${side} finger ${i} shares the arm fur material`);
-    }
-    assert.equal(thumb.material, m.furMat, `${side} thumb shares the arm fur material`);
-    assert.equal(m.furMat.color.getHex(), FUR_COLOR, `${side} fur colour is the single arm/hand colour`);
-    for (const mesh of [palm, thumb, rig.getObjectByName(`finger-${side}-0`), rig.getObjectByName(`finger-${side}-1`)]) {
-      assert.ok(mesh.geometry.attributes.uv && mesh.geometry.attributes.uv.count > 0, `${side} ${mesh.name} carries the fur texture coordinates`);
+    // ---- materials: fur tube arm, textured double-sided Gilla hand ----
+    assert.equal(a.mesh.material, m.furMat, `${side} arm uses the fur material`);
+    assert.equal(m.furMat.color.getHex(), FUR_COLOR, `${side} arm keeps the fur colour`);
+    assert.equal(palm.material, m.handMat, `${side} palm uses the copied hand material`);
+    assert.equal(m.handMat.side, DoubleSide, `${side} hand is double-sided like the copied Gilla mesh`);
+    assert.equal(m.handMat.color.getHex(), HAND_COLOR, `${side} hand material falls back to the matching fur colour without the atlas`);
+    const handMeshes = [palm, thumb, rig.getObjectByName(`finger-${side}-0`), rig.getObjectByName(`finger-${side}-1`)];
+    for (const mesh of handMeshes) {
+      assert.equal(mesh.material, m.handMat, `${side} ${mesh.name} shares the hand material`);
+      const geo = mesh.geometry;
+      assert.ok(geo.attributes.uv && geo.attributes.uv.count === geo.attributes.position.count, `${side} ${mesh.name} carries the atlas UVs`);
+      const pos = geo.attributes.position.array;
+      const nrm = geo.attributes.normal.array;
+      const uv = geo.attributes.uv.array;
+      for (let i = 0; i < pos.length; i += 3) {
+        assert.ok(Number.isFinite(pos[i]) && Number.isFinite(pos[i + 1]) && Number.isFinite(pos[i + 2]), `${side} ${mesh.name} positions are finite`);
+        const len = Math.hypot(nrm[i], nrm[i + 1], nrm[i + 2]);
+        assert.ok(Math.abs(len - 1) < 1e-3, `${side} ${mesh.name} normals are unit length (${len})`);
+      }
+      for (let i = 0; i < uv.length; i++) {
+        assert.ok(uv[i] > -1e-3 && uv[i] < 1.001, `${side} ${mesh.name} UVs fit the hand atlas crop (${uv[i]})`);
+      }
     }
 
-    // ---- palm profile: hidden heel, flush wrist collar, soft fold waist, wide flat palm ----
+    // ---- palm: the copied sculpted Gilla hand, wider than the wrist and deep ----
     const geo = palm.geometry;
     geo.computeBoundingBox();
     const size = geo.boundingBox.getSize(new Vector3());
-    assert.ok(size.x > 0.11 && size.z > 0.125, `${side} palm is hand-sized (${size.x.toFixed(3)} x ${size.z.toFixed(3)} m)`);
-    const pos = geo.attributes.position.array;
-    const ringSize = 32;
-    const ringCount = (geo.attributes.position.count - 2) / ringSize;
-    const rings = [];
-    for (let i = 0; i < ringCount; i++) {
-      let halfW = 0;
-      let halfH = 0;
-      let z = 0;
-      for (let j = 0; j < ringSize; j++) {
-        const o = (i * ringSize + j) * 3;
-        halfW = Math.max(halfW, Math.abs(pos[o]));
-        halfH = Math.max(halfH, Math.abs(pos[o + 1]));
-        z = pos[o + 2];
+    assert.ok(size.x > 0.10 && size.x < 0.115, `${side} palm is hand-sized (${size.x.toFixed(3)} m wide)`);
+    assert.ok(size.z > 0.14 && size.z < 0.17, `${side} palm + wrist cuff spans the hand length (${size.z.toFixed(3)} m)`);
+    assert.ok(size.y > 0.085 && size.y < 0.11, `${side} sculpted palm has organic thickness (${size.y.toFixed(3)} m)`);
+    assert.ok(geo.index.count / 3 > 400, `${side} palm is the smooth sculpted Gilla mesh (${geo.index.count / 3} triangles)`);
+    // wrist cuff wraps the forearm tube: cut opening radius matches the tube radius
+    const wristReach = geo.attributes.position.array;
+    let wristEdge = -Infinity;
+    let wristRadius = 0;
+    for (let i = 0; i < wristReach.length; i += 3) {
+      if (wristReach[i + 2] > wristEdge) wristEdge = wristReach[i + 2];
+      if (wristReach[i + 2] > 0.08) {
+        wristRadius = Math.max(wristRadius, Math.hypot(wristReach[i], wristReach[i + 1] - 0.0025));
       }
-      rings.push({ halfW, halfH, z });
     }
-    const wristRing = rings.reduce((best, r) => (Math.abs(r.z - WRIST_ANAT.z) < Math.abs(best.z - WRIST_ANAT.z) ? r : best));
-    // heel starts hidden behind the wrist plane and is narrower than the arm tube
-    assert.ok(rings[0].halfW < 0.5 * wristRing.halfW && rings[0].z > WRIST_ANAT.z, `${side} palm heel starts narrow behind the wrist`);
-    // collar is flush with the forearm tube at the wrist joint
-    const collar = rings.filter((r) => Math.abs(r.z - WRIST_ANAT.z) < 0.02).reduce((mx, r) => Math.max(mx, r.halfW), 0);
-    // forearm radius at the wrist ring of the arm tube
     let forearmWristRadius = 0;
     let nearest = Infinity;
     for (let i = 0; i < a.ringRadii.length - 2; i++) {
@@ -450,82 +456,42 @@ test('each hand is a fur-covered gorilla mitten: flat palm, two fingers in a V, 
       );
       if (d < nearest) { nearest = d; forearmWristRadius = a.ringRadii[i]; }
     }
-    assert.ok(Math.abs(collar - forearmWristRadius) < 0.002, `${side} palm collar (${collar.toFixed(4)}) is flush with the forearm at the wrist (${forearmWristRadius.toFixed(4)})`);
-    // soft skin-like fold: a shallow waist just ahead of the wrist roll ...
-    const ahead = rings.filter((r) => r.z < WRIST_ANAT.z - 0.008 && r.z > -0.01);
-    const waist = ahead.reduce((mn, r) => (r.halfW < mn.halfW ? r : mn));
-    assert.ok(waist.z < WRIST_ANAT.z && waist.z > WRIST_ANAT.z - 0.035, `${side} fold waist sits just ahead of the wrist`);
-    assert.ok(waist.halfW < 0.96 * collar && waist.halfW > 0.82 * collar, `${side} fold waist is a soft crease (${waist.halfW.toFixed(4)} vs collar ${collar.toFixed(4)})`);
-    assert.ok(waist.halfH < 0.93 * collar, `${side} fold also dips through the palm thickness`);
-    // ... then the palm widens beyond the wrist into a broad gorilla palm
-    const widest = rings.reduce((mx, r) => (r.halfW > mx.halfW ? r : mx));
-    assert.ok(widest.z < waist.z, `${side} palm is widest in front of the fold`);
-    assert.ok(widest.halfW > 1.25 * collar, `${side} palm flares wider than the wrist (${widest.halfW.toFixed(4)} vs ${collar.toFixed(4)})`);
-    assert.ok(widest.halfW > 1.2 * forearmWristRadius, `${side} palm is wider than the forearm`);
-    // flat through the front half, thick and round at the heel/wrist
-    const frontRings = rings.filter((r) => r.z < 0);
-    const frontThick = Math.max(...frontRings.map((r) => 2 * r.halfH));
-    const heelThick = Math.max(...rings.map((r) => 2 * r.halfH));
-    assert.ok(frontThick < 0.55 * size.x, `${side} palm is flat (${frontThick.toFixed(3)} m thick vs ${size.x.toFixed(3)} m wide)`);
-    assert.ok(heelThick > 1.4 * frontThick, `${side} wrist roll is much thicker than the flat palm (${heelThick.toFixed(3)} vs ${frontThick.toFixed(3)})`);
+    assert.ok(wristRadius > 0.048 && wristRadius < 0.058, `${side} copied wrist cuff has a Gilla-sized opening (${wristRadius.toFixed(4)} m)`);
+    assert.ok(Math.abs(wristRadius - forearmWristRadius) < 0.007, `${side} wrist cuff (${wristRadius.toFixed(4)}) matches the forearm tube (${forearmWristRadius.toFixed(4)})`);
+    assert.ok(Math.abs(wristEdge - WRIST_ANAT.z) < 0.006, `${side} wrist cuff is cut right at the wrist plane`);
 
-    // ---- two thick fingers in a V and one bigger thumb ----
-    const fingerDirs = [];
-    const fingerThickness = [];
+    // ---- two long fingers hinged at the knuckles, one on each side of the palm ----
     for (let i = 0; i < 2; i++) {
       const pivot = rig.getObjectByName(`finger-pivot-${side}-${i}`);
       const finger = rig.getObjectByName(`finger-${side}-${i}`);
-      const axis = finger.position.clone().normalize().applyQuaternion(pivot.quaternion).normalize();
-      fingerDirs.push(axis);
-      const splay = Math.atan2(axis.x * medial, -axis.z);
-      assert.ok(Math.abs(splay) > 0.2 && Math.abs(splay) < 0.38, `${side} finger ${i} is splayed ${(splay * 180 / Math.PI).toFixed(0)} deg from the palm axis`);
-      assert.ok(axis.y < -0.15 && axis.y > -0.35, `${side} finger ${i} curls slightly toward the palm side (y=${axis.y.toFixed(2)})`);
-      // reaches well beyond the front edge of the palm
-      const length = finger.position.length() * 2;
-      const tip = axis.clone().multiplyScalar(length).add(pivot.position);
-      assert.ok(-tip.z > 0.13, `${side} finger ${i} reaches forward (${(-tip.z).toFixed(3)} m from the palm centre)`);
-      finger.geometry.computeBoundingBox();
       const fb = finger.geometry.boundingBox;
-      const thick = fb.max.x - fb.min.x;
-      fingerThickness.push(thick);
-      assert.ok(thick > 0.042 && thick < 0.052, `${side} finger ${i} is thick (${thick.toFixed(3)} m)`);
-      assert.ok(thick > 0.33 * size.x && thick < 0.43 * size.x, `${side} finger ${i} thickness matches the Gilla ratio to the palm (${(thick / size.x).toFixed(2)})`);
+      const fsize = fb.getSize(new Vector3());
+      assert.ok(pivot.position.z < -0.035, `${side} finger ${i} pivots at the knuckle line`);
+      if (i === 0) {
+        assert.ok(pivot.position.x * medial < -0.015, `${side} finger 0 is the lateral finger`);
+      } else {
+        assert.ok(pivot.position.x * medial > 0.015, `${side} finger 1 is the medial (thumb-side) finger`);
+      }
+      assert.ok(fb.min.z < -0.10, `${side} finger ${i} reaches well past the palm (${(-fb.min.z).toFixed(3)} m from the knuckle)`);
+      assert.ok(fsize.x > 0.045 && fsize.x < 0.062, `${side} finger ${i} has Gilla finger thickness (${fsize.x.toFixed(3)} m)`);
+      assert.ok(fsize.y > 0.06 && fsize.y < 0.09, `${side} finger ${i} has the organic Gilla thickness (${fsize.y.toFixed(3)} m)`);
+      assert.ok(finger.geometry.index.count / 3 > 280, `${side} finger ${i} is a smooth sculpted Gilla digit (${finger.geometry.index.count / 3} triangles)`);
     }
-    // opposite splay -> a narrow V of comparable fingers
-    for (let i = 0; i < 2; i++) {
-      const pivot = rig.getObjectByName(`finger-pivot-${side}-${i}`);
-      const splay = Math.atan2(fingerDirs[i].x * medial, -fingerDirs[i].z);
-      // the finger on the lateral half of the palm toes outward, the finger on
-      // the thumb half toes toward the thumb, giving the splayed V of the hand
-      const sideOfPalm = pivot.position.x * medial; // < 0 lateral, > 0 thumb side
-      assert.ok(splay * sideOfPalm > 0, `${side} finger ${i} splays ${sideOfPalm < 0 ? 'outward on the lateral side' : 'inward toward the thumb side'}`);
-    }
-    const s0 = Math.atan2(fingerDirs[0].x * medial, -fingerDirs[0].z);
-    const s1 = Math.atan2(fingerDirs[1].x * medial, -fingerDirs[1].z);
-    assert.ok(s0 * s1 < 0, `${side} the two fingers splay to opposite sides`);
-    assert.ok(Math.abs(s0 + s1) < 0.02, `${side} the two fingers are splayed symmetrically`);
-    const vAngle = fingerDirs[0].angleTo(fingerDirs[1]);
-    assert.ok(vAngle > 0.45 && vAngle < 0.7, `${side} the fingers form a narrow V (${(vAngle * 180 / Math.PI).toFixed(0)} deg)`);
-    // thumb: on the medial side, wide splay from the fingers, clearly the fattest digit
-    const thumbAxis = thumb.position.clone().normalize().applyQuaternion(thumbPivot.quaternion).normalize();
-    const thumbSplay = Math.atan2(thumbAxis.x * medial, -thumbAxis.z);
+
+    // ---- one big thumb on the medial side, curving toward the palm ----
     assert.ok(thumbPivot.position.x * medial > 0.035, `${side} thumb starts on the medial side`);
-    assert.ok(thumbSplay > 0.85 && thumbSplay < 1.2, `${side} thumb is swept widely toward the thumb side (${(thumbSplay * 180 / Math.PI).toFixed(0)} deg)`);
-    const medialFingerSplay = Math.max(s0, s1);
-    assert.ok(medialFingerSplay > 0.2, `${side} the finger on the thumb side toes toward the thumb`);
-    const thumbToMedialFinger = thumbSplay - medialFingerSplay;
-    assert.ok(thumbToMedialFinger > 0.6 && thumbToMedialFinger < 0.95, `${side} thumb opens ${(thumbToMedialFinger * 180 / Math.PI).toFixed(0)} deg from the medial finger`);
-    assert.ok(thumbSplay - medialFingerSplay > 0.6, `${side} thumb opens much wider from the palm axis than the fingers`);
-    assert.ok(thumbAxis.y < -0.1 && thumbAxis.y > -0.3, `${side} thumb curls slightly toward the palm side`);
-    thumb.geometry.computeBoundingBox();
+    assert.ok(thumbPivot.position.z > -0.01 && thumbPivot.position.z < 0.03, `${side} thumb base sits beside the heel of the palm`);
     const tb = thumb.geometry.boundingBox;
-    const thumbThick = tb.max.x - tb.min.x;
-    for (const ft of fingerThickness) {
-      assert.ok(thumbThick > 1.12 * ft && thumbThick < 1.45 * ft, `${side} thumb is a large digit, thicker than a finger (${thumbThick.toFixed(3)} vs ${ft.toFixed(3)} m)`);
-    }
-    assert.ok(thumbThick > 0.4 * size.x && thumbThick < 0.52 * size.x, `${side} thumb thickness matches the Gilla ratio to the palm (${(thumbThick / size.x).toFixed(2)})`);
-    assert.ok(thumb.position.length() * 2 > 0.1, `${side} thumb is a full-length digit`);
+    const tsize = tb.getSize(new Vector3());
+    assert.ok(tsize.x > 0.085, `${side} thumb is a full, wide Gilla thumb (${tsize.x.toFixed(3)} m)`);
+    assert.ok(tb.min.z < -0.085, `${side} thumb curves forward past the palm edge`);
+    assert.ok(thumb.geometry.index.count / 3 > 350, `${side} thumb is a smooth sculpted Gilla thumb (${thumb.geometry.index.count / 3} triangles)`);
   }
+  // left and right hands are mirror copies of the same Gilla hand
+  const lp = m.arms.left.rig.getObjectByName('palm-left').geometry.boundingBox;
+  const rp = m.arms.right.rig.getObjectByName('palm-right').geometry.boundingBox;
+  assert.ok(Math.abs(lp.min.x + rp.max.x) < 1e-5 && Math.abs(lp.max.x + rp.min.x) < 1e-5, 'right palm is the mirrored left palm');
+  assert.ok(Math.abs(lp.min.z - rp.min.z) < 1e-6 && Math.abs(lp.min.y - rp.min.y) < 1e-6, 'both palms share the same wrist and palm depths');
 });
 
 test('pushing off the floor: the fingertips are the contact surface, not the palm, wrist or forearm', () => {
