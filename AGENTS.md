@@ -28,8 +28,9 @@ agents normally verify only with the Node tests and a local browser preview.
 
 ## World and hub
 
-- Default world is `src/hub.js` (minimal liminal hub: dark hall, columns, fog, lamps, black monolith with a red slit, turning ring). `src/main.js` selects it unless the URL has `?map=test`, which loads the old obstacle course from `src/map.js` (the E2E test uses `?map=test`).
-- Hub visuals/atmosphere live in `src/hub.js` (`HUB` boxes, `buildHub`, `setupHub` returning `update(time)`) and in `src/main.js`'s box-material builder, which supports `extra.emissive`. The hub has no sign/hints/timer UI (`drawSign` is guarded when no `sign` box exists); there is no online or multiplayer code yet.
+- Default world is `src/hub.js`: a cozy tree-hollow hub. Collision is a floor box plus a ring of 18 trunk boxes (`buildHubWorld`); the room itself is custom Three.js meshes (`setupHub(scene)`): bark-textured trunk wall (canvas texture), mossy floor, leafy canopy with a warm skylight, three hanging lanterns, and two oval exits filled with black fog (no exterior). Lights are warm and only breathe gently (safe/cozy, no horror flicker). Spawn is the centre of the room (`HUB_SPAWN`), `KILL_Y = -15` is only a safety net.
+- `src/music.js` (`createHubMusic`) is an original Web Audio soundtrack — no audio files, no third-party recordings. Soft chords/arpeggios/bass/bell melody in an 8-bar loop at 72 BPM. Started on the first pointer/key press or when entering VR in the hub; stopped when the VR session ends. `?map=test` has no music.
+- `?map=test` loads the old obstacle course from `src/map.js` (used by the E2E test, sign/timer/hints only exist there). `src/main.js` selects the world and skips building box meshes for hub collision boxes.
 - Do not touch `src/model.js`, `src/handData.js`, `src/assets/hand.jpg`, `src/player.js` or `src/physics.js` for hub decoration work — another agent owns the hands and the locomotion must stay unchanged.
 
 ## Model overview (`src/model.js`)

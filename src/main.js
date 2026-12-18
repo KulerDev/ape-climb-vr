@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { GorillaPlayer } from './player.js';
 import { buildWorld, SPAWN as TEST_SPAWN, SPAWN_YAW as TEST_SPAWN_YAW, KILL_Y as TEST_KILL_Y } from './map.js';
-import { buildHub, setupHub, HUB_SPAWN, HUB_SPAWN_YAW, HUB_KILL_Y } from './hub.js';
+import { buildHubWorld, setupHub, HUB_SPAWN, HUB_SPAWN_YAW, HUB_KILL_Y } from './hub.js';
+import { createHubMusic } from './music.js';
 import { GorillaModel } from './model.js';
 
-// The minimal liminal hub is the default world; ?map=test keeps the old
-// obstacle course (also used by the automated tests).
+// The cozy tree-hollow hub is the default world; ?map=test keeps the old
+// obstacle course (used by the automated tests).
 const USE_TEST_MAP = new URLSearchParams(location.search).get('map') === 'test';
 
 // ---------- renderer / scene ----------
@@ -17,7 +18,8 @@ renderer.xr.setReferenceSpaceType('local-floor');
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-let hubAtmosphere = null;
+let hub = null;
+let music = null;
 if (USE_TEST_MAP) {
   scene.background = new THREE.Color(0x9fd3ff);
   scene.fog = new THREE.Fog(0x9fd3ff, 30, 70);
@@ -26,7 +28,8 @@ if (USE_TEST_MAP) {
   sun.position.set(8, 20, 6);
   scene.add(sun);
 } else {
-  hubAtmosphere = setupHub(scene);
+  hub = setupHub(scene);
+  music = createHubMusic();
 }
 
 const dolly = new THREE.Group(); // the GorillaPlayer transform
@@ -38,9 +41,10 @@ dolly.add(camera);
 const SPAWN = USE_TEST_MAP ? TEST_SPAWN : HUB_SPAWN;
 const SPAWN_YAW = USE_TEST_MAP ? TEST_SPAWN_YAW : HUB_SPAWN_YAW;
 const KILL_Y = USE_TEST_MAP ? TEST_KILL_Y : HUB_KILL_Y;
-const world = USE_TEST_MAP ? buildWorld() : buildHub();
+const world = USE_TEST_MAP ? buildWorld() : buildHubWorld();
 
-function gridTexture() {
+if (USE_TEST_MAP) {
+  function gridTexture() {
   const c = document.createElement('canvas');
   c.width = c.height = 128;
   const g = c.getContext('2d');
@@ -78,6 +82,7 @@ for (const box of world.boxes) {
   mesh.position.copy(box.center);
   mesh.quaternion.copy(box.quat);
   scene.add(mesh);
+}
 }
 
 // ---------- player ----------
@@ -192,6 +197,7 @@ const status = document.getElementById('status');
 let session = null;
 async function enterVR() {
   if (session) { session.end(); return; }
+  if (music) music.start();
   if (!audioCtx) { try { audioCtx = new AudioContext(); } catch { audioCtx = null; } }
   if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
   let s;
@@ -207,6 +213,7 @@ async function enterVR() {
     btn.textContent = 'ENTER VR';
     model.setVisible(false);
     state.started = false;
+    if (music) music.stop();
   });
   s.addEventListener('inputsourceschange', refreshInputs);
   await renderer.xr.setSession(s);
@@ -240,6 +247,12 @@ if (navigator.xr) {
     : 'WebXR needs HTTPS (or localhost). Open this page over https:// or via adb reverse.';
 }
 btn.addEventListener('click', () => { enterVR().catch(e => { status.textContent = 'Failed to start VR: ' + e.message; }); });
+if (music) {
+  // in the hub the soundtrack may also be heard in the desktop preview
+  const startMusic = () => music.start();
+  window.addEventListener('pointerdown', startMusic, { once: true });
+  window.addEventListener('keydown', startMusic, { once: true });
+}
 
 // ---------- frame loop ----------
 const headPos = new THREE.Vector3(), headQuat = new THREE.Quaternion();
@@ -317,16 +330,16 @@ renderer.setAnimationLoop((time, frame) => {
       camera.position.set(Math.sin(clock.orbit) * 22, 12, -6 + Math.cos(clock.orbit) * 22);
       camera.lookAt(0, 1, -6);
     } else {
-      // inside the hall (under the ceiling) so the hub is visible
-      camera.position.set(Math.sin(clock.orbit) * 7, 2.6, -8 + Math.cos(clock.orbit) * 7);
-      camera.lookAt(0, 1.7, -14);
+      // gentle look around inside the hollow
+      camera.position.set(Math.sin(clock.orbit) * 2.2, 1.75, Math.cos(clock.orbit) * 2.2);
+      camera.lookAt(0, 1.9, -5.5);
     }
   }
   dolly.position.copy(player.position);
   dolly.quaternion.copy(player.rotation);
   if (!renderer.xr.isPresenting) { dolly.position.set(0, 0, 0); dolly.quaternion.identity(); }
   if (renderer.xr.isPresenting) model.update(player);
-  if (hubAtmosphere) hubAtmosphere.update(time);
+  if (hub) hub.update(time);
   if (state.timerRunning && time - lastSign > 100) { lastSign = time; drawSign(); }
   renderer.render(scene, camera);
 });
@@ -339,4 +352,4 @@ window.addEventListener('resize', () => {
 });
 
 // exposed for automated tests / debugging
-window.__game = { THREE, player, world, state, renderer, scene, camera, model, respawn, get session() { return session; } };
+window.__game = { THREE, player, world, state, renderer, scene, camera, model, music, respawn, get session() { return session; } };
