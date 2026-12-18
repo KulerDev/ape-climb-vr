@@ -330,9 +330,9 @@ renderer.setAnimationLoop((time, frame) => {
       camera.position.set(Math.sin(clock.orbit) * 22, 12, -6 + Math.cos(clock.orbit) * 22);
       camera.lookAt(0, 1, -6);
     } else {
-      // gentle look around inside the small hollow
-      camera.position.set(Math.sin(clock.orbit) * 1.25, 1.65, Math.cos(clock.orbit) * 1.25);
-      camera.lookAt(0, 1.75, -3.4);
+      // slow look around the inside of the small hollow
+      camera.position.set(Math.sin(clock.orbit) * 1.2, 1.55, Math.cos(clock.orbit) * 1.2);
+      camera.lookAt(0, 1.35, 0);
     }
   }
   dolly.position.copy(player.position);

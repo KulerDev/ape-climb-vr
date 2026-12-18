@@ -1,334 +1,459 @@
-// Cozy tree-hollow hub: a small, safe, warm round room sculpted inside a
-// giant tree trunk. The room is real geometry (displaced bark wall with carved
-// arch openings, lumpy moss floor, leafy canopy with a skylight hole, roots,
-// hanging lanterns), not a textured cylinder. Collision is a floor box plus a
-// ring of invisible trunk boxes (buildHubWorld). No exterior world: the two
-// exits open onto black fog.
+// Cozy retro tree-hollow hub: a tiny, irregular, low-poly room inside a giant
+// trunk. Everything is faceted geometry with chunky palette colours and small
+// pixel-art canvases (nearest-neighbour), lit atmospherically by a warm hole in
+// the ceiling and an old glowing computer in the corner. Two small jagged
+// openings in the wall (real gaps in the mesh and in the collision ring) lead
+// out into black fog with no exterior world. No lamps, no foliage, no roots.
 import {
-  BufferAttribute, BufferGeometry, CatmullRomCurve3, CircleGeometry, Color, CylinderGeometry,
-  DirectionalLight, DoubleSide, FogExp2, Group, HemisphereLight, IcosahedronGeometry, Mesh,
-  MeshBasicMaterial, MeshLambertMaterial, PointLight, Quaternion, SphereGeometry, TubeGeometry,
-  Vector3,
+  BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, CatmullRomCurve3, Color,
+  DirectionalLight, DoubleSide, FogExp2, Group, HemisphereLight, Mesh, MeshBasicMaterial,
+  MeshLambertMaterial, NearestFilter, PlaneGeometry, PointLight, Points, PointsMaterial, Quaternion,
+  RepeatWrapping, SRGBColorSpace, TubeGeometry, Vector3,
 } from 'three';
 import { Box as CollisionBox, World } from './physics.js';
 
-export const HUB_SPAWN = new Vector3(0, 0, 0);
-export const HUB_SPAWN_YAW = 0; // look across the small hollow toward the far arch
-export const HUB_KILL_Y = -15;
+export const HUB_SPAWN = new Vector3(0, 0, 0.15);
+export const HUB_SPAWN_YAW = 0; // look across the small hollow toward the front opening
+export const HUB_KILL_Y = -4;
 
-const R0 = 4.25;       // trunk radius at the floor
-const RTOP = 3.65;     // trunk radius at the canopy rim
-const H = 4.4;         // wall top height
-const EXITS = [0, Math.PI / 2]; // angles from -Z toward +X
-const EXIT_HALF = 0.85;         // arch half-width
-const EXIT_SPRING = 1.85;       // where the round arch begins
-const WALL_OFFSET = 0.5;        // collision wall sits just outside the visual wall
-const SEGMENTS = 16;
+// low-poly lattice: 34 faceted wall columns, 8 rows; chunky openings = 3 columns
+const N = 34, M = 8;
+const TAU = Math.PI * 2;
+const EXIT_COLS = [0, 12]; // opening cell centres (front and back-right)
+const R0 = 2.12, RTOP = 1.96;
+const COMPUTER_ANGLE = 4.15;
+
+const dir = (a, out = new Vector3()) => out.set(Math.sin(a), 0, -Math.cos(a));
+const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+const wrapPi = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const colDist = (i, ce) => Math.min((i - ce + N) % N, (ce - i + N) % N);
+
+function wallH(a) {
+  return 2.68 + 0.20 * Math.sin(a + 1.1) + 0.10 * Math.sin(a * 3 + 0.4);
+}
+function wallR(a, y) {
+  const base = R0 + (RTOP - R0) * Math.min(1, y / 2.8);
+  const lumps = 0.10 * Math.sin(a * 2 + 0.7) + 0.07 * Math.sin(a * 3 + 2.1)
+    + 0.05 * Math.sin(a * 5 + 0.3) + 0.045 * Math.sin(a * 8 + y * 1.7 + 1.0);
+  return base + lumps + 0.10 * Math.exp(-y * 1.8);
+}
+const exitAngle = (ce) => ((ce + 0.5) / N) * TAU;
 
 // ---------- collision world ----------
 export function buildHubWorld() {
   const world = new World();
-  world.add(new CollisionBox(new Vector3(0, -0.5, 0), new Vector3(14, 1, 14), new Quaternion(), { name: 'floor' }));
+  // floor: no exterior floor, so walking out of an opening drops you into black fog
+  world.add(new CollisionBox(new Vector3(0, -0.5, 0), new Vector3(4.9, 1, 4.9), new Quaternion(), { name: 'floor' }));
   const q = new Quaternion();
-  const dist = R0 + WALL_OFFSET;
-  for (let i = 0; i < SEGMENTS; i++) {
-    const a = (i / SEGMENTS) * Math.PI * 2;
+  const da = TAU / N;
+  for (let i = 0; i < N; i++) {
+    if (EXIT_COLS.some((ce) => colDist(i, ce) <= 1)) continue; // passage gap
+    const a = (i + 0.5) * da;
+    const r = wallR(a, 1.0) + 0.28;
     q.setFromAxisAngle(new Vector3(0, 1, 0), -(a + Math.PI / 2));
     world.add(new CollisionBox(
-      new Vector3(Math.cos(a) * dist, 3.0, Math.sin(a) * dist),
-      new Vector3(1.95, 6.0, 1.0), q, { name: 'trunk' }));
+      new Vector3(Math.sin(a) * r, 1.7, -Math.cos(a) * r),
+      new Vector3(0.5, 3.4, 0.5), q, { name: 'trunk' }));
   }
+  // computer crate on its corner
+  const rC = wallR(COMPUTER_ANGLE, 0) - 0.62;
+  const pC = dir(COMPUTER_ANGLE).multiplyScalar(rC);
+  q.setFromAxisAngle(new Vector3(0, 1, 0), -COMPUTER_ANGLE);
+  world.add(new CollisionBox(new Vector3(pC.x, 0.44, pC.z), new Vector3(0.84, 0.88, 0.6), q, { name: 'computer' }));
+  // stack of crates in another corner
+  const aS = 5.5, rS = wallR(aS, 0) - 0.42;
+  const pS = dir(aS).multiplyScalar(rS);
+  q.setFromAxisAngle(new Vector3(0, 1, 0), -aS + 0.2);
+  world.add(new CollisionBox(new Vector3(pS.x, 0.4, pS.z), new Vector3(0.56, 0.8, 0.52), q, { name: 'crates' }));
   return world;
 }
 
-// ---------- sculpted hollow geometry helpers ----------
-const dir = (a, out = new Vector3()) => out.set(Math.sin(a), 0, -Math.cos(a));
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-const wrapPi = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-
-// Bark wall radius: tapered trunk, vertical ribs, root flare near the floor.
-function wallR(a, y) {
-  const base = R0 + (RTOP - R0) * Math.min(1, y / H);
-  const ribs = 0.125 * Math.sin(a * 7 + 0.5 * Math.sin(y * 1.4))
-    + 0.075 * Math.sin(a * 13 + 1.6 + y * 0.9)
-    + 0.06 * Math.sin(a * 3 + 1.1 + y * 0.35)
-    + 0.03 * Math.sin(a * 31 + y * 3.1 + 0.6);
-  return base + ribs + 0.20 * Math.exp(-y * 1.5);
+// ---------- tiny pixel-art textures (nearest-neighbour canvases) ----------
+function pixelTex(w, h, draw, repeat) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new CanvasTexture(c);
+  t.colorSpace = SRGBColorSpace;
+  t.magFilter = NearestFilter;
+  t.minFilter = NearestFilter;
+  t.generateMipmaps = false;
+  if (repeat) { t.wrapS = t.wrapT = RepeatWrapping; t.repeat.set(repeat[0], repeat[1]); }
+  return t;
 }
 
-// Height of the arch opening at a given angle, or 0 if the wall is solid there.
-function openingYMin(a) {
-  for (const ea of EXITS) {
-    const d = wrapPi(a - ea);
-    const x = R0 * Math.sin(d);
-    if (Math.abs(d) < Math.PI / 2 && Math.abs(x) < EXIT_HALF) {
-      return EXIT_SPRING + Math.sqrt(EXIT_HALF * EXIT_HALF - x * x);
+function woodTex(base, dark, light) {
+  return pixelTex(16, 16, (g) => {
+    g.fillStyle = base; g.fillRect(0, 0, 16, 16);
+    g.fillStyle = dark;
+    for (let y = 0; y < 16; y += 4) g.fillRect(0, y, 16, 1);
+    g.fillRect(7, 0, 1, 4); g.fillRect(3, 8, 1, 4); g.fillRect(12, 12, 1, 4);
+    g.fillStyle = light;
+    for (let i = 0; i < 14; i++) g.fillRect((i * 5 + 3) % 16, (i * 7 + 2) % 16, 2, 1);
+  });
+}
+
+function beigeTex() {
+  return pixelTex(8, 8, (g) => {
+    g.fillStyle = '#8d8871'; g.fillRect(0, 0, 8, 8);
+    g.fillStyle = '#7d7862';
+    for (let i = 0; i < 10; i++) g.fillRect((i * 5) % 8, (i * 3) % 8, 1, 1);
+  });
+}
+
+function keysTex() {
+  return pixelTex(16, 6, (g) => {
+    g.fillStyle = '#6f6a58'; g.fillRect(0, 0, 16, 6);
+    g.fillStyle = '#3f3b30';
+    for (let x = 1; x < 16; x += 2) for (let y = 1; y < 6; y += 2) g.fillRect(x, y, 1, 1);
+    g.fillStyle = '#8e8873';
+    g.fillRect(6, 3, 4, 1);
+  });
+}
+
+function screenTex() {
+  return pixelTex(32, 24, (g) => {
+    g.fillStyle = '#031c19'; g.fillRect(0, 0, 32, 24);
+    g.fillStyle = '#0a3a33'; g.fillRect(0, 0, 32, 3);
+    g.fillStyle = '#8fffe0'; g.fillRect(2, 1, 9, 1);
+    // faux terminal lines (chunky blocks instead of readable text)
+    const rows = [
+      [2, 4, 12, '#58d9c4'], [2, 6, 7, '#58d9c4'], [11, 6, 5, '#2f9d8f'], [3, 8, 14, '#58d9c4'],
+      [3, 10, 6, '#2f9d8f'], [11, 10, 9, '#58d9c4'], [2, 12, 16, '#58d9c4'], [2, 14, 8, '#9dffb0'],
+      [2, 17, 4, '#58d9c4'], [8, 17, 3, '#2f9d8f'], [12, 17, 2, '#58d9c4'], [2, 19, 10, '#2f9d8f'],
+    ];
+    for (const [x, y, w, c] of rows) { g.fillStyle = c; g.fillRect(x, y, w, 1); if (w > 5) g.fillRect(x + 1, y + 1, w - 2, 1); }
+    g.fillStyle = 'rgba(0,0,0,0.28)';
+    for (let y = 0; y < 24; y += 3) g.fillRect(0, y, 32, 1);
+    g.fillStyle = '#b8fff0'; g.fillRect(4, 21, 2, 2);
+  });
+}
+
+function noteTex() {
+  return pixelTex(12, 16, (g) => {
+    g.fillStyle = '#cfc6a8'; g.fillRect(0, 0, 12, 16);
+    g.fillStyle = '#8d846b'; g.fillRect(1, 3, 8, 1); g.fillRect(1, 6, 6, 1); g.fillRect(1, 9, 9, 1); g.fillRect(1, 12, 5, 1);
+  });
+}
+
+function skyTex() {
+  return pixelTex(24, 24, (g) => {
+    // blocky warm twilight sky seen through the hole in the ceiling
+    const cols = ['#ffe7b0', '#ffd38a', '#e8a860', '#b97a48', '#7c4f35', '#4f3226', '#33211b'];
+    for (let y = 0; y < 24; y++) for (let x = 0; x < 24; x++) {
+      const d = Math.hypot(x - 11.5, y - 13.5) / 15;
+      g.fillStyle = cols[Math.max(0, Math.min(cols.length - 1, Math.floor(d * cols.length + hash(x * 31 + y * 17) * 0.9)))];
+      g.fillRect(x, y, 1, 1);
     }
-  }
-  return 0;
+    g.fillStyle = '#fff6d8';
+    for (const [x, y] of [[6, 5], [15, 4], [19, 9], [4, 12], [11, 8], [16, 13]]) g.fillRect(x, y, 1, 1);
+    g.fillStyle = '#3a2a22';
+    for (const [x, y] of [[18, 16], [20, 17], [5, 19], [3, 17], [21, 14]]) g.fillRect(x, y, 2, 1);
+  });
 }
 
-// Point on the inner wall surface at horizontal offset x from the exit centre.
-function wallPoint(ea, x, y, offset = 0.04) {
-  let a = ea + Math.asin(clamp(x / R0, -0.99, 0.99));
-  a = ea + Math.asin(clamp(x / wallR(a, y), -0.99, 0.99));
-  const p = dir(a).multiplyScalar(wallR(a, y) + offset);
-  p.y = y;
-  return p;
+// ---------- faceted geometry builders ----------
+function pushTri(pos, col, a, b, c, color) {
+  pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+  for (let i = 0; i < 3; i++) col.push(color.r, color.g, color.b);
 }
 
 function makeWallGeometry() {
-  const N = 200, M = 14;
-  const pos = [], col = [], idx = [];
-  const cDark = new Color(0x2c1a0b), cLight = new Color(0x9a6a40), cMoss = new Color(0x55612c), c = new Color();
+  const lat = [];
   for (let i = 0; i < N; i++) {
-    const a = (i / N) * Math.PI * 2;
-    const yMin = openingYMin(a);
+    const a = (i / N) * TAU;
+    const H = wallH(a);
+    const col = [];
     for (let j = 0; j <= M; j++) {
-      const y = yMin + (H - yMin) * (j / M);
-      const r = wallR(a, y);
+      const y = H * (j / M);
+      let r = wallR(a, y);
+      if (j > 0 && j < M) r += (hash(i * 17 + j * 31) - 0.5) * 0.07;
       const p = dir(a).multiplyScalar(r);
-      pos.push(p.x, y, p.z);
-      // bark colour from the rib pattern: dark crevices, warm ridges, moss low down
-      const n = 0.5 + 0.36 * Math.sin(a * 7 + 0.5 * Math.sin(y * 1.4))
-        + 0.20 * Math.sin(a * 13 + 1.6 + y * 0.9) + 0.12 * Math.sin(a * 23 + y * 2.1)
-        + 0.08 * Math.sin(a * 31 + y * 3.1 + 0.6);
-      c.copy(cDark).lerp(cLight, clamp(n, 0, 1));
-      const moss = Math.max(0, 1 - y / 1.3) * (0.42 + 0.3 * Math.sin(a * 5 + 0.7));
-      if (moss > 0) c.lerp(cMoss, Math.min(0.55, moss));
-      c.multiplyScalar(0.86 + 0.14 * (1 - y / H));
-      col.push(c.r, c.g, c.b);
+      p.y = y + (j > 0 && j < M ? (hash(i * 13 + j * 7) - 0.5) * 0.06 : 0);
+      col.push(p);
     }
+    lat.push(col);
   }
+  const palette = [0x3b2616, 0x4a2f1c, 0x573823, 0x33200f, 0x61402a, 0x40291a].map((h) => new Color(h));
+  const pos = [], col = [];
   for (let i = 0; i < N; i++) {
     const i1 = (i + 1) % N;
     for (let j = 0; j < M; j++) {
-      const a0 = i * (M + 1) + j, a1 = i1 * (M + 1) + j;
-      idx.push(a0, a1, a1 + 1, a0, a1 + 1, a0 + 1);
+      if (EXIT_COLS.some((ce) => colDist(i, ce) <= 1 && (j < 6 || (j === 6 && i === ce)))) continue;
+      const p00 = lat[i][j], p10 = lat[i1][j], p11 = lat[i1][j + 1], p01 = lat[i][j + 1];
+      // chunky palette choice: darker low rows, lighter high rows, per-cell noise
+      const pick = Math.floor(hash(i * 7 + j * 13 + 2) * palette.length);
+      const c = palette[pick].clone().multiplyScalar(0.8 + 0.3 * (j / M));
+      pushTri(pos, col, p00, p10, p11, c);
+      pushTri(pos, col, p00, p11, p01, c);
     }
   }
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
   geo.setAttribute('color', new BufferAttribute(new Float32Array(col), 3));
-  geo.setIndex(idx);
   geo.computeVertexNormals();
   return geo;
 }
 
 function makeFloorGeometry() {
-  const NR = 26, NC = 64, RMAX = R0 + 0.25;
-  const pos = [], col = [], idx = [];
-  const cMossA = new Color(0x6c783c), cMossB = new Color(0x57622f), cEarth = new Color(0x3f2d1b), c = new Color();
-  const floorY = (r, a) => {
-    const edge = clamp((r - 1.6) / 2.6, 0, 1);
-    const bumps = 0.02 * Math.sin(a * 6 + r * 2.2) * Math.sin(r * 3.1) + 0.03 * edge * edge * (0.5 + 0.5 * Math.sin(a * 4 + 1.2));
-    return Math.max(-0.01, bumps) * clamp((r - 1.0) / 1.2, 0, 1);
-  };
-  for (let i = 0; i <= NR; i++) {
-    const r = RMAX * (i / NR);
-    for (let j = 0; j < NC; j++) {
-      const a = (j / NC) * Math.PI * 2;
+  const NS = 12, levels = [0.55, 1.05, 1.55, 2.05, 2.62];
+  const rings = [];
+  for (let k = 0; k < levels.length; k++) {
+    const ring = [];
+    for (let i = 0; i < NS; i++) {
+      const a = (i / NS) * TAU + 0.13;
+      const r = levels[k] + (k > 0 ? (hash(k * 19 + i * 7) - 0.5) * 0.12 : 0.04);
+      const y = k === 0 ? 0.02 + (hash(i * 3) - 0.5) * 0.02 : (hash(k * 11 + i * 23) - 0.45) * 0.055;
       const p = dir(a).multiplyScalar(r);
-      const y = floorY(r, a);
-      pos.push(p.x, y, p.z);
-      const patchN = 0.5 + 0.3 * Math.sin(a * 3 + r * 1.2) + 0.2 * Math.sin(r * 5.2 + a * 7);
-      const edge = clamp((r - 2.6) / 1.8, 0, 1);
-      c.copy(cMossA).lerp(cMossB, clamp(patchN, 0, 1)).lerp(cEarth, edge * 0.75);
-      col.push(c.r, c.g, c.b);
+      p.y = Math.max(-0.025, Math.min(0.05, y));
+      ring.push(p);
     }
+    rings.push(ring);
   }
-  for (let i = 0; i < NR; i++) for (let j = 0; j < NC; j++) {
-    const j1 = (j + 1) % NC;
-    const a0 = i * NC + j, a1 = i * NC + j1, b0 = (i + 1) * NC + j, b1 = (i + 1) * NC + j1;
-    idx.push(a0, b0, b1, a0, b1, a1);
+  const center = new Vector3(0.04, 0, 0.02);
+  const palette = [0x3a2d1d, 0x463625, 0x32261a, 0x4c3a26, 0x3e3321, 0x423121].map((h) => new Color(h));
+  const pos = [], col = [];
+  const faceColor = (seed) => palette[Math.floor(hash(seed) * palette.length)].clone().multiplyScalar(0.85 + hash(seed * 3.1) * 0.3);
+  for (let i = 0; i < NS; i++) {
+    const i1 = (i + 1) % NS;
+    pushTri(pos, col, center, rings[0][i], rings[0][i1], faceColor(i * 5 + 1));
+    for (let k = 0; k < rings.length - 1; k++) {
+      const c = faceColor(i * 17 + k * 29 + 3);
+      const a0 = rings[k][i], a1 = rings[k][i1], b0 = rings[k + 1][i], b1 = rings[k + 1][i1];
+      pushTri(pos, col, a0, b0, b1, c);
+      pushTri(pos, col, a0, b1, a1, c.clone().multiplyScalar(0.9));
+    }
   }
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
   geo.setAttribute('color', new BufferAttribute(new Float32Array(col), 3));
-  geo.setIndex(idx);
   geo.computeVertexNormals();
   return geo;
 }
 
-function makeCanopyGeometry() {
-  const rHole = 0.62, rRim = 3.95, NR = 18, NC = 64;
-  const yHole = 5.15, yRim = 4.22;
-  const pos = [], col = [], idx = [];
-  const cLeafA = new Color(0x3c4a21), cLeafB = new Color(0x2c3718), cBark = new Color(0x3a2815), c = new Color();
-  for (let i = 0; i <= NR; i++) {
-    const s = i / NR;
-    const r = rHole + (rRim - rHole) * s;
-    for (let j = 0; j < NC; j++) {
-      const a = (j / NC) * Math.PI * 2;
-      const bump = (0.07 * Math.sin(a * 8 + s * 5) + 0.05 * Math.sin(a * 15 + 2 * Math.sin(s * 4)) + 0.04 * Math.sin(s * 14 + a * 2)) * (0.35 + 0.65 * s);
-      const y = yHole - (yHole - yRim) * Math.pow(s, 1.35) + bump;
-      const p = dir(a).multiplyScalar(r);
-      pos.push(p.x, y, p.z);
-      const leaf = 0.5 + 0.35 * Math.sin(a * 9 + r * 2.6) + 0.15 * Math.sin(a * 17 + r * 4);
-      c.copy(cLeafB).lerp(cLeafA, clamp(leaf, 0, 1)).lerp(cBark, clamp(s * 1.1 - 0.25, 0, 0.65));
-      col.push(c.r, c.g, c.b);
+const HOLE = { x: 0.3, z: -0.12, r: 0.34, y: 3.12 };
+
+function makeCeilingGeometry() {
+  const NS = 16, K = 5;
+  const rings = [];
+  for (let k = 0; k <= K; k++) {
+    const s = k / K;
+    const ring = [];
+    for (let i = 0; i < NS; i++) {
+      const a = (i / NS) * TAU + 0.07;
+      const rimR = wallR(a, wallH(a)) + 0.02;
+      const rimY = wallH(a);
+      const rh = HOLE.r * (0.82 + 0.3 * hash(i * 13 + 5));
+      const inner = new Vector3(HOLE.x + Math.sin(a) * rh, HOLE.y + (hash(i * 7 + 2) - 0.5) * 0.1, HOLE.z - Math.cos(a) * rh);
+      const outer = new Vector3(Math.sin(a) * rimR, rimY, -Math.cos(a) * rimR);
+      const p = inner.lerp(outer, s);
+      const bump = s > 0 && s < 1 ? (hash(k * 23 + i * 11 + 4) - 0.5) * 0.12 + 0.07 * Math.sin(a * 4 + s * 4 + 1.2) * Math.sin(Math.PI * s) : 0;
+      p.y += bump;
+      ring.push(p);
     }
+    rings.push(ring);
   }
-  for (let i = 0; i < NR; i++) for (let j = 0; j < NC; j++) {
-    const j1 = (j + 1) % NC;
-    const a0 = i * NC + j, a1 = i * NC + j1, b0 = (i + 1) * NC + j, b1 = (i + 1) * NC + j1;
+  const palette = [0x241811, 0x2e1f15, 0x1d130d, 0x38261a, 0x2a1c12].map((h) => new Color(h));
+  const pos = [], col = [];
+  for (let k = 0; k < K; k++) for (let i = 0; i < NS; i++) {
+    const i1 = (i + 1) % NS;
+    const c = palette[Math.floor(hash(i * 9 + k * 17 + 7) * palette.length)].clone().multiplyScalar(0.85 + hash(i * 5 + k) * 0.3);
+    const a0 = rings[k][i], a1 = rings[k][i1], b0 = rings[k + 1][i], b1 = rings[k + 1][i1];
+    pushTri(pos, col, a0, b0, b1, c);
+    pushTri(pos, col, a0, b1, a1, c.clone().multiplyScalar(0.9));
+  }
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+  geo.setAttribute('color', new BufferAttribute(new Float32Array(col), 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// curved black-fog backstop behind an opening
+function makeFogGeometry(ce) {
+  const ea = exitAngle(ce), da = 0.42, r = 2.72, NS = 8, y0 = -0.3, y1 = 3.3;
+  const pos = [], idx = [];
+  for (let i = 0; i <= NS; i++) {
+    const a = ea - da + (2 * da) * (i / NS);
+    const p = dir(a).multiplyScalar(r);
+    pos.push(p.x, y0, p.z, p.x, y1, p.z);
+  }
+  for (let i = 0; i < NS; i++) {
+    const a0 = i * 2, b0 = a0 + 1, a1 = a0 + 2, b1 = a0 + 3;
     idx.push(a0, a1, b1, a0, b1, b0);
   }
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
-  geo.setAttribute('color', new BufferAttribute(new Float32Array(col), 3));
   geo.setIndex(idx);
-  geo.computeVertexNormals();
   return geo;
 }
 
-// black fog backstop curved behind an exit opening
-function makeFogGeometry(ea) {
-  const da = Math.asin(EXIT_HALF / R0) + 0.28;
-  const r = R0 + 0.6, N = 12, M = 6, y0 = -0.05, y1 = H;
-  const pos = [], idx = [];
-  for (let i = 0; i <= N; i++) {
-    const a = ea - da + (2 * da) * (i / N);
-    const p = dir(a).multiplyScalar(r);
-    for (let j = 0; j <= M; j++) pos.push(p.x, y0 + (y1 - y0) * (j / M), p.z);
-  }
-  for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) {
-    const a0 = i * (M + 1) + j, a1 = (i + 1) * (M + 1) + j;
-    idx.push(a0, a1, a1 + 1, a0, a1 + 1, a0 + 1);
-  }
-  const geo = new BufferGeometry();
-  geo.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
-  geo.setIndex(idx);
-  return geo;
+// ---------- the classic corner computer ----------
+function buildComputer(screenMat, cursorMat, ledMat) {
+  const g = new Group();
+  const wood = new MeshLambertMaterial({ map: woodTex('#4a3320', '#2b1b10', '#5f442b') });
+  const beige = new MeshLambertMaterial({ map: beigeTex() });
+  const dark = new MeshLambertMaterial({ color: 0x24201b });
+  const keys = new MeshLambertMaterial({ map: keysTex() });
+
+  const crate = new Mesh(new BoxGeometry(0.8, 0.46, 0.5), wood);
+  crate.position.y = 0.23;
+  g.add(crate);
+
+  const monitor = new Mesh(new BoxGeometry(0.44, 0.34, 0.36), beige);
+  monitor.position.set(0, 0.46 + 0.17, -0.02);
+  g.add(monitor);
+  const monitorBack = new Mesh(new BoxGeometry(0.3, 0.24, 0.08), beige);
+  monitorBack.position.set(0, 0.63, -0.22);
+  g.add(monitorBack);
+
+  const screen = new Mesh(new PlaneGeometry(0.33, 0.24), screenMat);
+  screen.position.set(0, 0.64, 0.162);
+  g.add(screen);
+  const cursor = new Mesh(new PlaneGeometry(0.024, 0.02), cursorMat);
+  cursor.position.set(-0.055, 0.535, 0.164);
+  g.add(cursor);
+
+  const keyboard = new Mesh(new BoxGeometry(0.4, 0.032, 0.13), keys);
+  keyboard.position.set(0, 0.478, 0.28);
+  g.add(keyboard);
+  const floppy = new Mesh(new BoxGeometry(0.085, 0.016, 0.085), new MeshLambertMaterial({ color: 0x35598a }));
+  floppy.position.set(0.25, 0.468, 0.16);
+  floppy.rotation.y = 0.3;
+  g.add(floppy);
+  const led = new Mesh(new BoxGeometry(0.02, 0.012, 0.012), ledMat);
+  led.position.set(0.17, 0.5, 0.162);
+  g.add(led);
+
+  // pixelish cable running off the back of the crate
+  const cablePts = [new Vector3(0.1, 0.55, -0.2), new Vector3(0.16, 0.3, -0.34), new Vector3(0.3, 0.04, -0.44), new Vector3(0.42, 0.02, -0.52)];
+  const cable = new Mesh(new TubeGeometry(new CatmullRomCurve3(cablePts), 8, 0.018, 4, false), dark);
+  g.add(cable);
+
+  const light = new PointLight(0x57e6d2, 5.6, 5.2, 1.8);
+  light.position.set(0, 0.7, 0.62);
+  g.add(light);
+  return { group: g, light, cursor, led };
 }
 
 // ---------- hub visuals + lights ----------
 export function setupHub(scene) {
-  scene.background = new Color(0x000000);
-  scene.fog = new FogExp2(0x140c07, 0.045);
+  scene.background = new Color(0x030303);
+  scene.fog = new FogExp2(0x070504, 0.05);
 
-  scene.add(new HemisphereLight(0xffd7a3, 0x3a2413, 1.25));
-  const fill = new DirectionalLight(0xffe0b0, 0.3);
-  fill.position.set(1.5, 5, 2);
+  // dim, slightly cool ambient so the light pools read atmospherically
+  scene.add(new HemisphereLight(0x6b7a8c, 0x1e130c, 0.55));
+  const fill = new DirectionalLight(0xffd6a0, 0.16);
+  fill.position.set(0.5, 4, -0.5);
   scene.add(fill);
 
   const room = new Group();
   scene.add(room);
 
-  // sculpted bark wall
   const wallMat = new MeshLambertMaterial({ vertexColors: true, side: DoubleSide });
   room.add(new Mesh(makeWallGeometry(), wallMat));
-
-  // mossy lumpy floor
   const floorMat = new MeshLambertMaterial({ vertexColors: true, side: DoubleSide });
   room.add(new Mesh(makeFloorGeometry(), floorMat));
+  const ceilMat = new MeshLambertMaterial({ vertexColors: true, side: DoubleSide });
+  room.add(new Mesh(makeCeilingGeometry(), ceilMat));
 
-  // leafy canopy with a real hole in the middle for the skylight
-  const canopyMat = new MeshLambertMaterial({ vertexColors: true, side: DoubleSide });
-  room.add(new Mesh(makeCanopyGeometry(), canopyMat));
+  // warm blocky sky seen through the irregular hole in the ceiling
+  const sky = new Mesh(new PlaneGeometry(2.6, 2.6), new MeshBasicMaterial({ map: skyTex(), fog: false }));
+  sky.rotation.x = Math.PI / 2;
+  sky.position.set(HOLE.x, HOLE.y + 0.42, HOLE.z);
+  room.add(sky);
+  const holeLight = new PointLight(0xffc98a, 5.6, 6.5, 1.7);
+  holeLight.position.set(HOLE.x, HOLE.y - 0.35, HOLE.z);
+  scene.add(holeLight);
 
-  // warm skylight seen through the hole
-  const skylight = new Mesh(new CircleGeometry(0.78, 32), new MeshBasicMaterial({ color: 0xffe6b8, fog: false }));
-  skylight.rotation.x = Math.PI / 2;
-  skylight.position.y = 5.28;
-  room.add(skylight);
-
-  // a few sculpted foliage clumps hanging under the canopy rim
-  const leafMats = [new MeshLambertMaterial({ color: 0x3d4a21, flatShading: true }), new MeshLambertMaterial({ color: 0x2f3a1a, flatShading: true })];
-  const clumps = [
-    [3.0, 3.95, 0.55], [2.75, 0.7, 0.42], [3.15, 1.8, 0.5], [2.6, 2.9, 0.38], [3.05, 3.7, 0.48],
-    [2.85, 4.6, 0.4], [3.2, 5.35, 0.52], [2.55, 5.9, 0.36],
-  ];
-  clumps.forEach(([r, a, s], i) => {
-    const p = dir(a).multiplyScalar(r);
-    const m = new Mesh(new IcosahedronGeometry(s, 1), leafMats[i % 2]);
-    m.position.set(p.x, 4.05 + 0.14 * Math.sin(a * 3 + i), p.z);
-    m.scale.set(1.25, 0.62, 1.25);
-    m.rotation.set(a, a * 2, i * 0.7);
-    room.add(m);
-  });
-
-  // exits: real arch openings carved in the wall, rimmed with thick roots, black fog behind
-  const rootMat = new MeshLambertMaterial({ color: 0x6a4527 });
+  // black fog backstops behind the two openings
   const fogMat = new MeshBasicMaterial({ color: 0x000000, fog: false, side: DoubleSide });
-  for (const ea of EXITS) {
-    const pts = [];
-    for (let i = 0; i <= 5; i++) pts.push(wallPoint(ea, -EXIT_HALF, EXIT_SPRING * i / 5, 0.06));
-    for (let i = 1; i <= 24; i++) {
-      const phi = Math.PI * i / 24; // 0 = left spring, π/2 = top, π = right spring
-      pts.push(wallPoint(ea, -EXIT_HALF * Math.cos(phi), EXIT_SPRING + EXIT_HALF * Math.sin(phi), 0.06));
-    }
-    for (let i = 1; i <= 5; i++) pts.push(wallPoint(ea, EXIT_HALF, EXIT_SPRING * (1 - i / 5), 0.06));
-    const curve = new CatmullRomCurve3(pts, false, 'centripetal');
-    room.add(new Mesh(new TubeGeometry(curve, 96, 0.16, 8, false), rootMat));
-    room.add(new Mesh(makeFogGeometry(ea), fogMat));
+  for (const ce of EXIT_COLS) room.add(new Mesh(makeFogGeometry(ce), fogMat));
+
+  // old computer glowing in the corner
+  const screenMat = new MeshBasicMaterial({ map: screenTex(), fog: false });
+  const cursorMat = new MeshBasicMaterial({ color: 0xb8fff0, fog: false });
+  const ledMat = new MeshBasicMaterial({ color: 0x7dff8a, fog: false });
+  const pc = buildComputer(screenMat, cursorMat, ledMat);
+  const rC = wallR(COMPUTER_ANGLE, 0) - 0.62;
+  const pC = dir(COMPUTER_ANGLE).multiplyScalar(rC);
+  pc.group.position.set(pC.x, 0, pC.z);
+  pc.group.rotation.y = -COMPUTER_ANGLE;
+  room.add(pc.group);
+
+  // pixel notes stuck on the wall above the computer
+  const noteMat = new MeshLambertMaterial({ map: noteTex() });
+  for (const [da, y, s] of [[-0.2, 1.42, 0.16], [0.06, 1.62, 0.14], [0.24, 1.28, 0.15]]) {
+    const a = COMPUTER_ANGLE + da;
+    const p = dir(a).multiplyScalar(wallR(a, y) - 0.03);
+    const note = new Mesh(new PlaneGeometry(s, s * 1.25), noteMat);
+    note.position.set(p.x, y, p.z);
+    note.rotation.y = -a;
+    note.rotateZ((hash(da * 17 + y) - 0.5) * 0.35);
+    room.add(note);
   }
 
-  // thick roots flowing down the trunk and onto the floor (start buried in the wall, end buried in the floor)
-  const rootAngle = (a, y, dr = 0) => {
-    const p = dir(a).multiplyScalar(wallR(a, y) + dr);
-    p.y = y;
-    return p;
-  };
-  for (const a0 of [2.05, 2.75, 3.55, 4.55, 5.65]) {
-    const path = [
-      rootAngle(a0 + 0.12, 3.0, 0.5),   // buried in the trunk (outside the wall surface)
-      rootAngle(a0 + 0.07, 2.45, 0.24),
-      rootAngle(a0 + 0.03, 1.85, 0.06),
-      rootAngle(a0, 1.25, 0.05),
-      rootAngle(a0 - 0.01, 0.65, 0.03),
-      rootAngle(a0 + 0.02, 0.2, 0.02),
-      dir(a0 + 0.12).multiplyScalar(3.75).setY(0.06),
-      dir(a0 + 0.34).multiplyScalar(3.0).setY(0.03),
-      dir(a0 + 0.42).multiplyScalar(2.45).setY(-0.24),
-    ];
-    const curve = new CatmullRomCurve3(path, false, 'centripetal');
-    const tube = new Mesh(new TubeGeometry(curve, 40, 0.11, 6, false), rootMat);
-    room.add(tube);
-  }
+  // small stack of crates in another corner
+  const crateMat = new MeshLambertMaterial({ map: woodTex('#53391f', '#322012', '#6b4a2c') });
+  const aS = 5.5, rS = wallR(aS, 0) - 0.42;
+  const pS = dir(aS).multiplyScalar(rS);
+  const stack = new Group();
+  stack.position.set(pS.x, 0, pS.z);
+  stack.rotation.y = -aS + 0.2;
+  const crate1 = new Mesh(new BoxGeometry(0.52, 0.44, 0.48), crateMat);
+  crate1.position.y = 0.22;
+  stack.add(crate1);
+  const crate2 = new Mesh(new BoxGeometry(0.34, 0.3, 0.32), crateMat);
+  crate2.position.set(0.05, 0.59, -0.02);
+  crate2.rotation.y = 0.35;
+  stack.add(crate2);
+  const crate3 = new Mesh(new BoxGeometry(0.24, 0.2, 0.26), crateMat);
+  crate3.position.set(-0.34, 0.1, 0.2);
+  crate3.rotation.y = 0.5;
+  stack.add(crate3);
+  room.add(stack);
 
-  // hanging warm lanterns
-  const lanternMat = new MeshBasicMaterial({ color: 0xffd79a, fog: false });
-  const stringMat = new MeshLambertMaterial({ color: 0x2e1d10 });
-  const lanterns = [];
-  const spots = [[-1.65, 2.55, -0.55], [1.75, 2.35, 0.35], [0.25, 2.85, 1.55]];
-  for (const [x, y, z] of spots) {
-    const pivot = new Group();
-    pivot.position.set(x, 4.85, z);
-    const len = 4.85 - y;
-    const string = new Mesh(new CylinderGeometry(0.012, 0.012, len - 0.1, 5), stringMat);
-    string.position.y = -(len - 0.1) / 2 - 0.11;
-    pivot.add(string);
-    const orb = new Mesh(new SphereGeometry(0.13, 12, 8), lanternMat);
-    orb.position.y = -(len - 0.11);
-    orb.scale.y = 1.25;
-    pivot.add(orb);
-    pivot.userData = { phase: lanterns.length * 2.1 + 0.4 };
-    room.add(pivot);
-    lanterns.push(pivot);
+  // drifting pixel dust (warm near the hole, teal near the computer)
+  const COUNT = 40;
+  const base = new Float32Array(COUNT * 3), phase = new Float32Array(COUNT);
+  const pPos = new Float32Array(COUNT * 3), pCol = new Float32Array(COUNT * 3);
+  const warm = new Color(0xffc98a), teal = new Color(0x7defd8), c = new Color();
+  for (let i = 0; i < COUNT; i++) {
+    const a = hash(i * 3.7 + 1) * TAU, r = 0.25 + hash(i * 5.1 + 2) * 1.75;
+    const x = Math.sin(a) * r + 0.15, y = 0.35 + hash(i * 7.3 + 3) * 1.9, z = -Math.cos(a) * r;
+    base[i * 3] = x; base[i * 3 + 1] = y; base[i * 3 + 2] = z;
+    pPos[i * 3] = x; pPos[i * 3 + 1] = y; pPos[i * 3 + 2] = z;
+    phase[i] = hash(i * 11.3 + 4) * TAU;
+    const nearPc = Math.exp(-Math.hypot(x - pC.x, z - pC.z) * 1.3);
+    c.copy(warm).lerp(teal, nearPc * 0.85);
+    pCol[i * 3] = c.r; pCol[i * 3 + 1] = c.g; pCol[i * 3 + 2] = c.b;
   }
-
-  // warm lights: skylight wash + two lantern pools (gentle breathing only)
-  const skyLight = new PointLight(0xffd193, 26, 16, 1.9);
-  skyLight.position.set(0, 4.1, 0);
-  scene.add(skyLight);
-  const lampA = new PointLight(0xffb469, 8, 9, 1.8);
-  lampA.position.set(-1.65, 2.3, -0.55);
-  scene.add(lampA);
-  const lampB = new PointLight(0xffaa60, 7, 9, 1.8);
-  lampB.position.set(1.75, 2.1, 0.35);
-  scene.add(lampB);
+  const dustGeo = new BufferGeometry();
+  dustGeo.setAttribute('position', new BufferAttribute(pPos, 3));
+  dustGeo.setAttribute('color', new BufferAttribute(pCol, 3));
+  const dustTex = pixelTex(4, 4, (g) => { g.fillStyle = '#ffffff'; g.fillRect(0, 0, 4, 4); });
+  const dust = new Points(dustGeo, new PointsMaterial({
+    size: 0.02, map: dustTex, vertexColors: true, transparent: true, opacity: 0.75,
+    depthWrite: false, sizeAttenuation: true, fog: false, alphaTest: 0.3,
+  }));
+  room.add(dust);
 
   return {
     update(time) {
       const t = time * 0.001;
-      for (const p of lanterns) {
-        p.rotation.z = Math.sin(t * 0.5 + p.userData.phase) * 0.045;
-        p.rotation.x = Math.cos(t * 0.4 + p.userData.phase) * 0.035;
+      holeLight.intensity = 5.4 + 0.4 * Math.sin(t * 0.5);
+      pc.light.intensity = 5.4 + 0.6 * Math.sin(t * 2.3) + 0.25 * Math.sin(t * 7.1);
+      pc.cursor.visible = Math.floor(t * 2.2) % 2 === 0;
+      pc.led.visible = Math.sin(t * 3.1) > -0.6;
+      // slow drifting dust
+      const arr = dustGeo.attributes.position.array;
+      for (let i = 0; i < COUNT; i++) {
+        const ph = phase[i];
+        arr[i * 3] = base[i * 3] + Math.sin(t * 0.21 + ph) * 0.12;
+        arr[i * 3 + 1] = base[i * 3 + 1] + Math.sin(t * 0.33 + ph * 1.7) * 0.1;
+        arr[i * 3 + 2] = base[i * 3 + 2] + Math.cos(t * 0.17 + ph) * 0.1;
       }
-      skyLight.intensity = 25 + 2.2 * Math.sin(t * 0.35);
-      lampA.intensity = 7.6 + 1.1 * Math.sin(t * 0.8 + 1);
-      lampB.intensity = 6.6 + 1.0 * Math.sin(t * 0.65 + 2.4);
+      dustGeo.attributes.position.needsUpdate = true;
     },
   };
 }
