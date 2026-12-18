@@ -41,7 +41,7 @@ The body is intentionally absent: in multiplayer a third-person body/head can be
 
 ## Playing on a Quest 2/3
 
-**Option A: GitHub Pages (HTTPS, nothing to install).** Open **https://wx1935393.github.io/ape-climb-vr/** in the Quest Browser, then press **ENTER VR**.
+**Option A: GitHub Pages (HTTPS, nothing to install).** Open **https://kulerdev.github.io/ape-climb-vr/** in the Quest Browser, then press **ENTER VR**. (The old `wx1935393.github.io/ape-climb-vr/` site is a different, outdated copy and is not updated. GitHub Pages caches files for up to 10 minutes, so after a new commit reload the page — or close the tab and reopen it — if the previous build is still showing.)
 
 **Option B: from the PC over USB.**
 ```sh

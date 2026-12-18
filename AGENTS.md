@@ -242,7 +242,8 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
   added in the following docs-only commit.
 - `02944a2` — docs commit: added the AGENTS.md handoff notes above (remote
   `main` after the 3-finger / dark-glove hand).
-- **Gilla-style hand rework (this commit series):** per the owner's Quest 3
+- **Live site (GitHub Pages):** the game is served from **https://kulerdev.github.io/ape-climb-vr/** (Pages rebuilds from `main` ~30–60 s after a push; verified serving the exact `main` files). The old **https://wx1935393.github.io/ape-climb-vr/** is a separate, outdated copy (Dec 7, dark sphere hands, no `src/model.js`) and must not be linked. GitHub Pages sends `Cache-Control: max-age=600`, so a Quest Browser that loaded the previous build can keep showing it for up to ~10 minutes after a push (even on reload), plus the build lag. When the owner reports "nothing changed", first confirm which URL they opened and have them reload/reopen the tab after the cache has expired (or clear site data); do not assume the commit is missing.
+- `89fcaa3` — **Gilla-style hand rework:** per the owner's Quest 3
   screenshots and Gilla reference photos: (1) hands turned inward by
   `HAND_TURN = 0.52` rad — a new `TURN_QUAT` applied to `handRigQuaternion`,
   with `gripQuatForHandFrame()` added; (2) hand and arm now share one fur
