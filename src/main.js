@@ -133,7 +133,6 @@ function drawSign() {
 drawSign();
 
 // ---------- audio / haptics on hand contact ----------
-let audioCtx = null;
 function tapSound(strength) {
   if (!audioCtx) return;
   const len = Math.floor(audioCtx.sampleRate * 0.06);
@@ -195,11 +194,18 @@ function respawn() {
 const btn = document.getElementById('enter');
 const status = document.getElementById('status');
 let session = null;
+let audioCtx = null;
+// Every user gesture (desktop click/key, controller select) re-unlocks audio:
+// start() is idempotent and always nudges a suspended/interrupted context.
+function wakeAudio() {
+  if (music) music.start();
+  if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
+}
 async function enterVR() {
   if (session) { session.end(); return; }
-  if (music) music.start();
+  wakeAudio();
   if (!audioCtx) { try { audioCtx = new AudioContext(); } catch { audioCtx = null; } }
-  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  wakeAudio();
   let s;
   try {
     s = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'] });
@@ -218,6 +224,7 @@ async function enterVR() {
   s.addEventListener('inputsourceschange', refreshInputs);
   await renderer.xr.setSession(s);
   session = s;
+  wakeAudio(); // XR sessions can interrupt Web Audio; resume once the session owns the loop
   refreshInputs();
   if (s.supportedFrameRates && s.updateTargetFrameRate) {
     const rates = Array.from(s.supportedFrameRates);
@@ -247,12 +254,12 @@ if (navigator.xr) {
     : 'WebXR needs HTTPS (or localhost). Open this page over https:// or via adb reverse.';
 }
 btn.addEventListener('click', () => { enterVR().catch(e => { status.textContent = 'Failed to start VR: ' + e.message; }); });
-if (music) {
-  // in the hub the soundtrack may also be heard in the desktop preview
-  const startMusic = () => music.start();
-  window.addEventListener('pointerdown', startMusic, { once: true });
-  window.addEventListener('keydown', startMusic, { once: true });
-}
+// In the hub the soundtrack may also be heard in the desktop preview, and any
+// later click/key press / controller input wakes audio again if it was suspended.
+for (const ev of ['pointerdown', 'keydown', 'touchend']) window.addEventListener(ev, wakeAudio, { passive: true });
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (hub && hub.pointer && !renderer.xr.isPresenting) hub.pointer(e.clientX, e.clientY, camera);
+});
 
 // ---------- frame loop ----------
 const headPos = new THREE.Vector3(), headQuat = new THREE.Quaternion();
@@ -275,6 +282,7 @@ function xrFrame(time, frame) {
   const ref = renderer.xr.getReferenceSpace();
   const vp = frame.getViewerPose(ref);
   if (!vp) return; // tracking lost: freeze the simulation
+  if (music) music.resume(); // keep the soundtrack alive through XR audio interruptions
   const t = vp.transform;
   headPos.set(t.position.x, t.position.y, t.position.z);
   headQuat.set(t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w);
@@ -316,7 +324,7 @@ function xrFrame(time, frame) {
 }
 
 let lastSign = 0;
-const clock = { orbit: 0 };
+const clock = { orbit: Math.PI };
 renderer.setAnimationLoop((time, frame) => {
   state.now = time;
   if (frame && renderer.xr.isPresenting) {
@@ -339,7 +347,7 @@ renderer.setAnimationLoop((time, frame) => {
   dolly.quaternion.copy(player.rotation);
   if (!renderer.xr.isPresenting) { dolly.position.set(0, 0, 0); dolly.quaternion.identity(); }
   if (renderer.xr.isPresenting) model.update(player);
-  if (hub) hub.update(time);
+  if (hub) hub.update(time, player);
   if (state.timerRunning && time - lastSign > 100) { lastSign = time; drawSign(); }
   renderer.render(scene, camera);
 });

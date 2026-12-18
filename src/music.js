@@ -4,7 +4,8 @@
 // 24 bars in F, 138 BPM, swung eighths, synthesised with Web Audio only —
 // no audio files, no third-party recordings.
 export function createHubMusic() {
-  let ctx = null, master = null, timer = null, running = false, noiseBuf = null;
+  let ctx = null, master = null, timer = null, resumeTimer = null, running = false, noiseBuf = null;
+  let bar = 0, nextBar = 0;
   const BPM = 138, BEAT = 60 / BPM, BAR = BEAT * 4, FORM = 24;
   const midi = (m) => 440 * Math.pow(2, (m - 69) / 12);
   // notated eighth-note offbeats are pushed late for the swing feel
@@ -304,45 +305,73 @@ export function createHubMusic() {
     }
   }
 
-  function start() {
-    if (running) return;
+  // Web Audio state can start suspended (autoplay policy) or be interrupted by
+  // the headset browser when the XR session opens; keep nudging it back to
+  // "running" and never schedule notes while it is not running.
+  function kick() {
+    if (!ctx || ctx.state === 'running') return;
     try {
-      if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-    } catch { return; }
-    ctx.resume().catch(() => {});
-    if (!noiseBuf) {
-      noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
-      const d = noiseBuf.getChannelData(0);
-      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      const p = ctx.resume();
+      if (p && p.catch) p.catch(() => {});
+    } catch { /* ignore */ }
+  }
+
+  function pump() {
+    if (!running || !ctx || ctx.state !== 'running') return;
+    // if the audio clock jumped ahead (e.g. after an interruption), skip the gap
+    if (nextBar < ctx.currentTime - 0.05) nextBar = ctx.currentTime + 0.08;
+    while (nextBar < ctx.currentTime + 1.2) {
+      scheduleBar(bar, nextBar);
+      bar++;
+      nextBar += BAR;
     }
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass'; lp.frequency.value = 5200; lp.Q.value = 0.35;
-    const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -17; comp.knee.value = 16; comp.ratio.value = 3.2; comp.attack.value = 0.008; comp.release.value = 0.22;
-    master = ctx.createGain();
-    master.gain.setValueAtTime(0.0001, ctx.currentTime);
-    master.gain.linearRampToValueAtTime(0.85, ctx.currentTime + 1.6);
-    master.connect(lp).connect(comp).connect(ctx.destination);
-    running = true;
-    let bar = 0;
-    let nextBar = ctx.currentTime + 0.3;
-    const pump = () => {
-      if (!running) return;
-      while (nextBar < ctx.currentTime + 1.2) {
-        scheduleBar(bar, nextBar);
-        bar++;
-        nextBar += BAR;
+  }
+
+  function start() {
+    try {
+      if (!ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        ctx = new AC({ latencyHint: 'interactive' });
       }
-    };
+    } catch { return; }
+    kick();
+    if (!running) {
+      if (!noiseBuf) {
+        noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+        const d = noiseBuf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      }
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass'; lp.frequency.value = 5200; lp.Q.value = 0.35;
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -15; comp.knee.value = 16; comp.ratio.value = 2.6; comp.attack.value = 0.008; comp.release.value = 0.22;
+      master = ctx.createGain();
+      master.gain.setValueAtTime(0.0001, ctx.currentTime);
+      master.gain.linearRampToValueAtTime(1.0, ctx.currentTime + 1.2);
+      master.connect(lp).connect(comp).connect(ctx.destination);
+      running = true;
+      bar = 0;
+      nextBar = ctx.currentTime + 0.3;
+      if (ctx.addEventListener) {
+        ctx.addEventListener('statechange', () => { if (running) { kick(); pump(); } });
+      }
+      timer = setInterval(() => { kick(); pump(); }, 200);
+      resumeTimer = setInterval(() => { kick(); pump(); }, 600);
+    }
     pump();
-    timer = setInterval(pump, 250);
+  }
+
+  function resume() {
+    if (!running) return;
+    kick();
+    pump();
   }
 
   function stop() {
     if (!running) return;
     running = false;
-    clearInterval(timer);
-    timer = null;
+    clearInterval(timer); timer = null;
+    clearInterval(resumeTimer); resumeTimer = null;
     if (ctx && master) {
       const m = master;
       try {
@@ -355,5 +384,5 @@ export function createHubMusic() {
     }
   }
 
-  return { start, stop };
+  return { start, stop, resume };
 }
