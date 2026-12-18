@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { GorillaPlayer } from './player.js';
-import { buildWorld, SPAWN, SPAWN_YAW, KILL_Y } from './map.js';
+import { buildWorld, SPAWN as TEST_SPAWN, SPAWN_YAW as TEST_SPAWN_YAW, KILL_Y as TEST_KILL_Y } from './map.js';
+import { buildHub, setupHub, HUB_SPAWN, HUB_SPAWN_YAW, HUB_KILL_Y } from './hub.js';
 import { GorillaModel } from './model.js';
+
+// The minimal liminal hub is the default world; ?map=test keeps the old
+// obstacle course (also used by the automated tests).
+const USE_TEST_MAP = new URLSearchParams(location.search).get('map') === 'test';
 
 // ---------- renderer / scene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -12,12 +17,17 @@ renderer.xr.setReferenceSpaceType('local-floor');
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x9fd3ff);
-scene.fog = new THREE.Fog(0x9fd3ff, 30, 70);
-scene.add(new THREE.HemisphereLight(0xdff2ff, 0x55603a, 1.6));
-const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-sun.position.set(8, 20, 6);
-scene.add(sun);
+let hubAtmosphere = null;
+if (USE_TEST_MAP) {
+  scene.background = new THREE.Color(0x9fd3ff);
+  scene.fog = new THREE.Fog(0x9fd3ff, 30, 70);
+  scene.add(new THREE.HemisphereLight(0xdff2ff, 0x55603a, 1.6));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+  sun.position.set(8, 20, 6);
+  scene.add(sun);
+} else {
+  hubAtmosphere = setupHub(scene);
+}
 
 const dolly = new THREE.Group(); // the GorillaPlayer transform
 scene.add(dolly);
@@ -25,7 +35,10 @@ const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerH
 dolly.add(camera);
 
 // ---------- world ----------
-const world = buildWorld();
+const SPAWN = USE_TEST_MAP ? TEST_SPAWN : HUB_SPAWN;
+const SPAWN_YAW = USE_TEST_MAP ? TEST_SPAWN_YAW : HUB_SPAWN_YAW;
+const KILL_Y = USE_TEST_MAP ? TEST_KILL_Y : HUB_KILL_Y;
+const world = USE_TEST_MAP ? buildWorld() : buildHub();
 
 function gridTexture() {
   const c = document.createElement('canvas');
@@ -54,13 +67,14 @@ for (const box of world.boxes) {
     uv.setXY(i, uv.getX(i) * dims[f][0] / CELL, uv.getY(i) * dims[f][1] / CELL);
   }
   const color = box.data.color;
-  if (!materials.has(color)) {
-    materials.set(color, new THREE.MeshLambertMaterial({
-      color, map: grid,
-      emissive: box.data.goal ? 0x664400 : 0x000000,
+  const emissive = box.data.emissive ?? (box.data.goal ? 0x664400 : 0x000000);
+  const materialKey = color + '|' + emissive;
+  if (!materials.has(materialKey)) {
+    materials.set(materialKey, new THREE.MeshLambertMaterial({
+      color, map: grid, emissive,
     }));
   }
-  const mesh = new THREE.Mesh(geo, materials.get(color));
+  const mesh = new THREE.Mesh(geo, materials.get(materialKey));
   mesh.position.copy(box.center);
   mesh.quaternion.copy(box.quat);
   scene.add(mesh);
@@ -74,22 +88,25 @@ const goalBoxes = world.boxes.filter(b => b.data.goal);
 const model = new GorillaModel();
 scene.add(model.root);
 
-// ---------- sign (instructions + timer) ----------
+// ---------- sign (test map only; the hub has no hints) ----------
 const signCanvas = document.createElement('canvas');
 signCanvas.width = 1024; signCanvas.height = 600;
 const signTex = new THREE.CanvasTexture(signCanvas);
 signTex.colorSpace = THREE.SRGBColorSpace;
 const signBox = world.boxes.find(b => b.data.sign);
-const sign = new THREE.Mesh(new THREE.PlaneGeometry(signBox.size.x - 0.06, signBox.size.y - 0.06), new THREE.MeshBasicMaterial({ map: signTex }));
-sign.quaternion.copy(signBox.quat);
-sign.position.copy(signBox.center).add(new THREE.Vector3(0, 0, signBox.half.z + 0.002).applyQuaternion(signBox.quat));
-scene.add(sign);
+if (signBox) {
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(signBox.size.x - 0.06, signBox.size.y - 0.06), new THREE.MeshBasicMaterial({ map: signTex }));
+  sign.quaternion.copy(signBox.quat);
+  sign.position.copy(signBox.center).add(new THREE.Vector3(0, 0, signBox.half.z + 0.002).applyQuaternion(signBox.quat));
+  scene.add(sign);
+}
 
 const state = {
   timerRunning: false, timerStart: 0, lastTime: null, best: null, finished: null,
   started: false, resets: 0, touches: 0, now: 0,
 };
 function drawSign() {
+  if (!signBox) return;
   const g = signCanvas.getContext('2d');
   g.fillStyle = '#1d2433'; g.fillRect(0, 0, 1024, 600);
   g.fillStyle = '#ffd23f'; g.font = 'bold 64px system-ui, sans-serif';
@@ -296,13 +313,20 @@ renderer.setAnimationLoop((time, frame) => {
     clock.orbit += 0.002;
     dolly.position.set(0, 0, 0);
     dolly.quaternion.identity();
-    camera.position.set(Math.sin(clock.orbit) * 22, 12, -6 + Math.cos(clock.orbit) * 22);
-    camera.lookAt(0, 1, -6);
+    if (USE_TEST_MAP) {
+      camera.position.set(Math.sin(clock.orbit) * 22, 12, -6 + Math.cos(clock.orbit) * 22);
+      camera.lookAt(0, 1, -6);
+    } else {
+      // inside the hall (under the ceiling) so the hub is visible
+      camera.position.set(Math.sin(clock.orbit) * 7, 2.6, -8 + Math.cos(clock.orbit) * 7);
+      camera.lookAt(0, 1.7, -14);
+    }
   }
   dolly.position.copy(player.position);
   dolly.quaternion.copy(player.rotation);
   if (!renderer.xr.isPresenting) { dolly.position.set(0, 0, 0); dolly.quaternion.identity(); }
   if (renderer.xr.isPresenting) model.update(player);
+  if (hubAtmosphere) hubAtmosphere.update(time);
   if (state.timerRunning && time - lastSign > 100) { lastSign = time; drawSign(); }
   renderer.render(scene, camera);
 });

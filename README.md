@@ -1,6 +1,8 @@
 # Ape Climb VR
 
-A WebXR game that runs in the browser (Quest Browser) and uses arm-based locomotion like Gorilla Tag. There's no joystick movement: you push the ground and walls with your hands to run, jump and climb. It comes with a test map full of obstacles.
+A WebXR game that runs in the browser (Quest Browser) and uses arm-based locomotion like Gorilla Tag. There's no joystick movement: you push the ground and walls with your hands to run, jump and climb.
+
+By default the page opens the **minimal liminal hub** (`src/hub.js`): a huge dark fogged hall with rows of columns, long ceiling light strips (some dead), a black monolith with a thin red slit, a distant slowly turning ring of light, drifting lamp colour and rare flicker. Decoration is intentionally minimal. Append `?map=test` to the URL for the older obstacle test course (`src/map.js`), which is what the automated tests use.
 
 ## The movement
 

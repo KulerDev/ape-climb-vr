@@ -26,6 +26,12 @@ agents normally verify only with the Node tests and a local browser preview.
   model tests + README in one commit, agent docs separately. Never commit
   credentials, tokens, or local preview harnesses.
 
+## World and hub
+
+- Default world is `src/hub.js` (minimal liminal hub: dark hall, columns, fog, lamps, black monolith with a red slit, turning ring). `src/main.js` selects it unless the URL has `?map=test`, which loads the old obstacle course from `src/map.js` (the E2E test uses `?map=test`).
+- Hub visuals/atmosphere live in `src/hub.js` (`HUB` boxes, `buildHub`, `setupHub` returning `update(time)`) and in `src/main.js`'s box-material builder, which supports `extra.emissive`. The hub has no sign/hints/timer UI (`drawSign` is guarded when no `sign` box exists); there is no online or multiplayer code yet.
+- Do not touch `src/model.js`, `src/handData.js`, `src/assets/hand.jpg`, `src/player.js` or `src/physics.js` for hub decoration work — another agent owns the hands and the locomotion must stay unchanged.
+
 ## Model overview (`src/model.js`)
 
 `GorillaModel.update(player)` only reads the player; it never writes to the

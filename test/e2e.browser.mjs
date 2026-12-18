@@ -33,7 +33,7 @@ try {
     page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') problems.push(`[desktop ${m.type()}] ${m.text()}`); });
     page.on('pageerror', e => problems.push('[desktop pageerror] ' + e.message));
     await page.addInitScript(() => { try { Object.defineProperty(navigator, 'xr', { value: undefined, configurable: true }); } catch {} });
-    await page.goto(`http://localhost:${PORT}/`);
+    await page.goto(`http://localhost:${PORT}/?map=test`);
     await page.waitForFunction(() => window.__game, null, { timeout: 15000 });
     await page.waitForTimeout(800);
     const status = await page.textContent('#status');
@@ -61,7 +61,7 @@ try {
     d.stereoEnabled = true;
     window.__xrdevice = d;
   });
-  await page.goto(`http://localhost:${PORT}/`);
+  await page.goto(`http://localhost:${PORT}/?map=test`);
   await page.waitForFunction(() => !document.querySelector('#enter').disabled, null, { timeout: 15000 });
   check(true, 'emulated Quest 2 detected, ENTER VR enabled');
 
