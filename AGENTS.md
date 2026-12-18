@@ -77,10 +77,11 @@ locomotion state. `setVisible` toggles `root.visible`.
   `anatFrame` in tracking/world space (identity = palm flat facing down,
   fingers straight forward along `-Z`, thumb toward the midline). Tests and
   the preview lab use it to build the palm-down floor pose.
-- `WRIST_ANAT = (0, 0.002, 0.056)` is the anatomical point where the forearm
-  tube meets the palm heel. `WRIST_LOCAL[side]` is that point rotated into
-  grip space: left `(-0.002, 0.0486, 0.0278)`, right
-  `(0.002, 0.0486, 0.0278)`.
+- `WRIST_ANAT = (0, 0.0025, 0.083)` is the anatomical point where the forearm
+  tube meets the wrist cuff of the copied Gilla hand (just behind the cut
+  edge of the hand mesh). `WRIST_LOCAL[side]` is that point rotated into
+  grip space: left `(-0.0025, 0.0720, 0.0412)`, right
+  `(0.0025, 0.0720, 0.0412)`.
   `wrist = handPos + WRIST_LOCAL[side]` rotated by the hand's grip quaternion.
 
 ### Arm tube
@@ -98,9 +99,9 @@ locomotion state. `setVisible` toggles `root.visible`.
 - Radius profiles (`UPPER_RADIUS_PROFILE`, `FOREARM_RADIUS_PROFILE`) are
   interpolated with a shape-preserving cubic (PCHIP, `makeRadiusCurve`) to
   avoid ring-shaped bulges. `FOREARM_RADIUS_PROFILE` ends with a gentle
-  taper: `0.0635` max swell → `0.0515` at 0.80 → `0.0485` at 0.92 →
-  `WRIST_RADIUS = 0.046 m` (so the wrist is not much thinner than the
-  forearm and the hand does not look like a small paw on a log).
+  taper: `0.0635` max swell → `0.0524` at 0.80 → `0.0499` at 0.92 →
+  `WRIST_RADIUS = 0.0490 m`, matched to the copied Gilla wrist cuff opening
+  (radius ≈ 0.052 m) so the tube fills the cuff without a visible gap.
 - Tessellation: `RADIAL_SEGMENTS = 36`, 50 rings (`CAP_RINGS = 6`,
   `UPPER_RINGS = 12`, `CORNER_RINGS = 14`, `FOREARM_RINGS = 14`,
   `TIP_RINGS = 4`) plus two end poles. The `+1` duplicated seam vertex gets
@@ -119,80 +120,96 @@ locomotion state. `setVisible` toggles `root.visible`.
   this layout if you edit tests or geometry.
 - **Hand fusion:** the tube's last rings continue past `WRIST_LOCAL` by
   `WRIST_RADIUS` along the forearm direction (4 tip rings + wrist pole); that
-  rounded tip is buried inside the palm heel. There is deliberately **no fur
-  cuff and no fist blob** anymore: the palm wraps the arm tip, so there is no
-  visible gap at the wrist. Tests assert the tube enters the palm at the
-  wrist ring inside the heel, that the first tip ring is inside the palm's
-  bounding box at every tested pose, and that the last tip ring + wrist pole
-  stay inside the palm in the natural palm-down push pose. Do not move the
-  wrist point out of the palm or make the palm collar/heel thinner than the
-  wrist radius without revisiting this.
+  rounded tip is buried inside the palm/wrist cuff, with the tube's wrist
+  ring passing through the cuff opening. There is deliberately **no separate
+  fur cuff or fist blob**: the copied Gilla wrist cuff wraps the arm tip, so
+  there is no visible gap at the wrist. Tests assert the tube enters the hand
+  at the wrist point inside the palm bounding box and the tip ends within
+  6 cm behind the wrist, and that the last tip ring + wrist pole stay inside
+  the palm in the natural palm-down push pose. With extreme wrist angles the
+  far end of the buried tip may leave the palm bounding box while still
+  entering through the wrist opening. Do not move the wrist point out of the
+  cuff or shrink the forearm wrist radius far below the cuff opening without
+  revisiting this.
 
 ### Hand geometry
 
-- **One material for the whole arm and hand:** `furMat` (MeshLambertMaterial,
-  `FUR_COLOR = 0x5c4737`, `makeFurTexture()` canvas) is shared by the arm
-  tube, the palm, both fingers and the thumb. The old dark `HAND_COLOR` /
-  `handMat` "glove" material is gone. Texture scale is kept physically
-  consistent: arm `u` wraps 2 tiles around the tube, the palm UVs use
-  `PALM_FUR_AROUND = 1.25` around the loft, and `makeDigitTextureUVs()` scales
-  capsule UVs by `radius / WRIST_RADIUS` across and `totalLength / REST_REACH`
-  along, so strands have the same physical size everywhere and run from the
-  wrist toward the fingertips.
-- `PALM_GEO` is a static, shared superellipse loft along anatomical `z` from
-  `PALM_HEEL_Z = +0.074` (pole at `+0.080`) to `PALM_FRONT_Z = -0.064` (pole
-  at `-0.070`), `PALM_RINGS = 30`, `PALM_RADIAL_SEGMENTS = 32`; the palm
-  mesh is centred on the hand origin (no y offset).
-  - `PALM_WIDTH_PROFILE` / `PALM_THICKNESS_PROFILE` / `PALM_EXPONENT_PROFILE`
-    are PCHIP curves (`palmExponent` 2.0 round at the wrist → 2.55 slab-like
-    at the knuckles). Key rings (t = 0..1, z = 0.074 → -0.064):
-    - t=0.13 (z≈0.056, `WRIST_ANAT`): half-width `0.0460`, half-thickness
-      `0.0456` — **flush with the forearm tube** at the wrist ring.
-    - t=0.27 (z≈0.037): **fold waist** half-width `0.0425` (~8% narrower
-      than the collar), half-thickness `0.0390` (~13% thinner) — the soft
-      skin-like crease at the wrist joint.
-    - t=0.66 (z≈-0.017): widest palm, half-width `0.0615` (palm `0.123 m`
-      wide vs wrist diameter `0.092 m`, ≈1.3×).
-    - front half: half-thickness `~0.025–0.030 m` (≈0.05 m thick, flat).
-    Behind the wrist plane the heel shrinks (`0.010` half-size at t=0) so it
-    starts hidden inside the forearm tube. Tests read the ring profile back
-    from the geometry and check heel/collar/waist/widest/flatness relations.
-    If you change `WRIST_ANAT.z` or the wrist radius, keep the collar ring at
-    the new wrist plane flush.
-- **Two front fingers** (`FINGERS`, Gilla style — not three):
-  `{x: -0.026, straight: 0.080, splay: +0.27}`, `{x: +0.026, straight: 0.080,
-  splay: -0.27}`, `FINGER_RADIUS = 0.0235` (thickness `0.047 m` ≈ 0.38×
-  palm width), `FINGER_CURL = 0.24` rad toward the palm, base
-  `(x, -0.002, -0.036)` embedded in the palm. Pivot `rotation.y = splay`
-  splays the two fingers symmetrically to opposite sides (`±0.27 rad`,
-  total V ≈ 31°): the finger on the lateral half of the palm toes outward,
-  the one on the thumb half toes toward the thumb (`pivot.position.x *
-  medial` tells which is which per side). Total length `straight + 2r =
-  0.127 m`; the tip reaches ~0.155 m forward of the palm centre. Names:
-  `finger-pivot-<side>-<i>` with mesh `finger-<side>-<i>`, `i = 0, 1`.
-- **One large thumb**: `THUMB_RADIUS = 0.028` (thickness `0.056 m` ≈ 1.19×
-  a finger, ≈0.46× palm width), `THUMB_STRAIGHT = 0.060` (total `0.116 m`),
-  `THUMB_CURL = 0.19`, `THUMB_SPLAY = 1.02` rad (~58° from the palm axis,
-  ~43° from the medial finger), base at `(medial * 0.042, -0.003, +0.004)`,
-  pivot `rotation.y = -medial * THUMB_SPLAY`. Names:
-  `thumb-pivot-<side>` / `thumb-<side>`.
-- `makeDigitMesh()` points the capsule down `-z` from a pivot: for a
-  capsule total length `L = straight + 2r`, the mesh centre sits at
-  `(0, -sin(curl) * L/2, -cos(curl) * L/2)` with
-  `rotation.x = -PI/2 - curl`. Tests derive the digit axis from
-  `normalize(mesh.position)` rotated by the pivot quaternion.
-- Rig children per hand: `palm-<side>`, 2 × `finger-pivot-<side>-<i>`,
-  `thumb-pivot-<side>` (4 children total). Tests rely on these names and on
-  the absence of `cuff-*`/`fist-*`.
-- **Floor contact:** the curl values are tuned so that with the palm flat
-  facing the floor at the physical hand height (`handPos.y = 0.05`), the
-  lowest points are: fingertips `y ≈ 0.0002 m`, thumb `≈ 0.0025 m`, palm
-  `≈ 0.0044 m`, forearm tube `≈ 0.0061 m` (all measured in
-  `test/model.test.mjs`). The fingers — not the palm, wrist or forearm — are
-  the contact surface when pushing off the floor. If you change
-  `FINGER_CURL`, `FINGER_RADIUS`, `THUMB_CURL` or the palm thickness, rerun
-  the floor-contact test and keep the fingertips lowest and just above
-  `y = 0`.
+- **Copied sculpted Gilla hands (no procedural palm or capsule digits).**
+  Both hands come from the uploaded `gilla_model_from_website.glb` (Gilla
+  body model, CC-BY-4.0, author `stripes`, see README Licenses). The left
+  hand is cut from the skinned `Object_7` mesh (triangles whose vertices have
+  >0.5 total weight on `lowerarm/hand/index/pinkie/thumb_L` joints, clipped by
+  the plane z = 0.03 in the anatomical hand frame), placed in the anatomical
+  frame (`+x` thumb side, `+y` back of hand, `+z` toward the wrist, fingers
+  pointing `-z`), scaled by `HAND_SCALE = 0.95` and shifted by
+  `Z_SHIFT = 0.06` before scaling so the palm sits near the hand origin and
+  the cut wrist cuff lands at `WRIST_ANAT.z = 0.083`. The result is baked into
+  `src/handData.js` (`HAND_PIECES.palm / pinkie / index / thumb`, each
+  `[x, y, z, nx, ny, nz, u, v]`; digit vertices are relative to their knuckle
+  pivot; palm vertices are absolute). The right hand is the mirror image
+  (x mirrored, normals x mirrored, triangle winding swapped). Source
+  extraction scripts were scratch tools and are not part of the repo.
+- **Piece stats (left/right identical by mirror):** total 1552 triangles /
+  1120 duplicated-corner vertices per hand:
+  - `palm` — 392 vertices, 472 triangles, bounds x -0.0527..0.0543,
+    y -0.0473..0.0503 (after lift/bend), z -0.0679..0.0855, pivot at rig
+    origin (absolute mesh).
+  - `pinkie` = finger 0 (lateral/pinkie side) — 208 vertices, 316 triangles,
+    pivot (x -0.0231, y 0.001, z -0.0456) on the left hand, mirrored to
+    +0.0231 on the right.
+  - `index` = finger 1 (medial/thumb side) — 242 vertices, 370 triangles,
+    pivot (x +0.0231, y 0.001, z -0.0456) on the left, mirrored to -0.0231
+    on the right.
+  - `thumb` — 278 vertices, 394 triangles, pivot (x +0.041, y -0.0048,
+    z +0.0195) on the left, mirrored to -0.041 on the right.
+  The piece split is by bone-weight majority from the Gilla skin; its
+  boundaries are not clean edge loops (digit pieces include some palm-base
+  triangles), which is fine while the pivots are unrotated. Before adding
+  finger bending, re-split the mesh along clean knuckle/web boundaries or
+  add blended weights so rotating a digit does not open seams.
+- **Rig structure:** rig children per hand are `palm-<side>`,
+  `finger-pivot-<side>-<i>` (`i = 0, 1`) each containing
+  `finger-<side>-<i>`, and `thumb-pivot-<side>` containing `thumb-<side>`
+  (4 children total). Pivots are real `Group`s at the Gilla joints with
+  **zero rest rotation** — rotating them is the later finger-bending stage.
+- **Static curl for floor contact (smooth, baked):** the copied Gilla hand
+  rests with the palm lower than the fingertips, and the thumb hangs below
+  the palm. Instead of rotating pivots (which opened cracks), `model.js`
+  applies the same smooth position-based deformation to every vertex in the
+  hand frame (`bendFingerVertex`): `HAND_LIFT_Y = 0.001` lifts the whole
+  hand +1 mm, `THUMB_LIFT = 0.150` rad softly rotates the outer thumb
+  (weight ramping in x from `THUMB_LIFT_X0 = 0.050` to `THUMB_LIFT_X1 =
+  0.070`) up around the thumb base, and fingers bend toward the palm with
+  angle ramping from 0 at the knuckle line `FINGER_HINGE_Z` over
+  `FINGER_BEND_SPAN = 0.065`, split left/right across x = 0 over
+  `±FINGER_BEND_X = 0.006` with `FINGER_BEND = { pinkie: -0.081, index:
+  -0.050 }`. Because the deformation depends only on rest position, shared
+  vertices between pieces move identically and no cracks appear.
+- **Material and texture:** the forearm tube keeps `furMat`
+  (`FUR_COLOR = 0x5c4737` + canvas strands). The hand meshes share
+  `this.handMat = makeHandMaterial()`: `MeshLambertMaterial` with
+  `side: DoubleSide` (the copied mesh presents inward-wound palm patches,
+  so single-sided rendering culled the palm), initial colour `HAND_COLOR =
+  0x5a4534`. In a browser it loads `src/assets/hand.jpg` (42 KB, recoloured
+  crop of the Gilla atlas) via an `Image` + `Texture` with `flipY = false`,
+  `SRGBColorSpace`, then sets `material.map`, colour white and
+  `needsUpdate`; in Node there is no DOM so the map is absent and tests see
+  the flat fallback colour `HAND_COLOR`. UVs in `handData.js` are remapped
+  from the Gilla atlas crop x 225..1009, y 650..988 of the 1024² atlas
+  (`hand_tex`: 768×336): brown mottled fur (source green fur luminance
+  contrast ×2 around #5a4534) on back/sides and warm grey bare skin
+  (#988674) on palm, inner fingers and thumb pad, hard/soft Gilla boundary.
+  `hand.jpg` is regenerated by the scratch `make_tex.py` script (not
+  committed). If the brown hand looks like a "glove" or flat dark blob, check
+  the test/preview page re-renders after image `onload` (a one-shot render
+  before texture load shows only the flat fallback colour).
+- **Floor contact values** (palm flat at `handPos.y = 0.05`, measured by
+  `test/model.test.mjs`): fingertips `y ≈ 0.0000 m` (lateral finger) and
+  `-0.0002 m` (medial finger); palm `≈ 0.0027 m`; thumb `≈ 0.0069 m`;
+  forearm tube `≈ 0.0035 m`. The fingers are the contact surface; the palm
+  clears them by >2 mm (test requires palm > fingertips + 0.002). If you
+  change `FINGER_BEND`, `HAND_LIFT_Y`, `THUMB_LIFT` or `WRIST_ANAT`, rerun
+  the floor-contact test and re-check these numbers.
 
 ## Tests
 
@@ -207,22 +224,24 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
   yaw relative to the unturned baseline in the palm-down `gripQuatForHandFrame`
   pose, `(0, -cos, -sin)` knuckles in the unrotated grip frame, and real
   Quest forward grip quaternions from oculus-touch-v3 `gripOffsetMatrix`);
-  the fur-covered mitten anatomy (one `furMat`/`FUR_COLOR` for arm + palm +
-  2 fingers + thumb, no cuff, palm heel hidden / collar flush with the
-  forearm / soft fold waist / widest palm / flat front, two symmetric
-  V-splayed thick fingers on the correct sides, one bigger thumb swept
-  medially); and the palm-down push-off pose where the fingertips are the
-  lowest surface at `y ≈ 0`, the palm/thumb/forearm stay above, and the
-  full rounded forearm tip stays buried in the palm heel.
+  the copied Gilla hand anatomy (arm keeps `furMat`/`FUR_COLOR`; palm, two
+  knuckle-pivoted fingers and base-pivoted thumb share double-sided
+  `handMat`/`HAND_COLOR` and have finite unit normals + atlas UVs in [0,1];
+  zero rest pivot rotations; palm ~0.107 × 0.153 m with wrist cuff radius
+  matching the forearm tube and cut at `WRIST_ANAT.z`; two Gilla fingers on
+  lateral/medial sides reaching past -0.10 m; a wide medial thumb; left and
+  right palms exact mirrors); and the palm-down push-off pose where the
+  fingertips are the lowest surface at `y ≈ 0`, the palm/thumb/forearm stay
+  above, and the rounded forearm tip stays buried in the palm cuff.
 - When changing hand/arm geometry, update `test/model.test.mjs` deliberately
   (do not just delete failing assertions) and keep `assertGlued()` checking
   physics-hand attachment, finite positions/normals, unit normals, smooth
   ring steps/radii, the hand group copying the controller quaternion 1:1,
-  the wrist ring inside the palm heel, and the start of the rounded tip
-  inside the palm. Note: with the hand bent to anatomically extreme angles
-  relative to the forearm, the far end of the buried tube tip can leave the
-  palm bounding box while the tube still enters the heel at the wrist; the
-  full-tip burial assertion is therefore made in the natural palm-down pose.
+  the wrist ring inside the palm cuff, and the tip ending close behind the
+  wrist. Note: with the hand bent to anatomically extreme angles relative to
+  the forearm, the far end of the buried tube tip can leave the palm bounding
+  box while the tube still enters the cuff at the wrist; the full-tip burial
+  assertion is therefore made in the natural palm-down pose.
 - Quick visual checks were done in a temporary local preview harness with
   poses `forward`, `upright`, `run`, `reach`, `floor` and camera views from
   the player's POV and close-ups. The harness is **not** part of the
@@ -259,5 +278,25 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
   rewritten to 7 (26 total), README updated. Verified with Node tests, a
   numerical probe and local browser preview renders only — **not on a real
   headset**, the owner confirms on Quest 3.
-- Known simplifications: fingers are static (no finger tracking); no body or
-  head mesh yet; `makeFurTexture` is canvas-only.
+- **Gilla hand copy (current):** after the owner said the procedural palm
+  and fingers still looked crude ("топорные") next to the uploaded Gilla
+  models, the procedural superellipse palm + capsule digits were replaced
+  with the actual sculpted Gilla hand mesh (left hand cut from the Gilla body
+  model, baked into `src/handData.js`, right hand mirrored, split into
+  palm / 2 fingers / thumb under the existing pivot groups with zero rest
+  rotations). `WRIST_ANAT` moved to `(0, 0.0025, 0.083)` and the forearm
+  wrist radius to `0.0490` to meet the copied wrist cuff; smooth baked
+  position-based curl keeps the fingertips at `y ≈ 0` / -0.0002 with the
+  palm at `0.0027`, thumb `0.0069`, arm `0.0035`. New hand material
+  `handMat` (double-sided, recoloured Gilla atlas crop `src/assets/hand.jpg`,
+  fur back + bare grey palm, fallback `HAND_COLOR = 0x5a4534`) replaces the
+  shared `furMat` on the hand meshes. Finger-bending animation is explicitly
+  **not** implemented yet (the pivot groups are ready for a later stage, but
+  the current bone-weight piece boundaries should be cleaned up first).
+  Model tests rewritten for the copied geometry/material; 26 tests pass
+  locally. Attribution added to README Licenses (CC BY 4.0, Gilla by
+  stripes). Verified only with Node tests and local browser preview renders
+  (texture visible after image load) — not on a real headset.
+- Known simplifications: fingers are static (no finger tracking, pivots
+  unrotated); hand piece boundaries are not clean loops yet; no body or head
+  mesh yet; `makeFurTexture` is canvas-only.
