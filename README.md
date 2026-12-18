@@ -2,7 +2,7 @@
 
 A WebXR game that runs in the browser (Quest Browser) and uses arm-based locomotion like Gorilla Tag. There's no joystick movement: you push the ground and walls with your hands to run, jump and climb.
 
-By default the page opens the **cozy tree-hollow hub** (`src/hub.js`): a safe, warm round room inside a giant tree trunk with bark walls, a mossy floor, a dark leafy canopy with a soft skylight, hanging lanterns and two exits filled with black fog (no exterior world yet). An original procedural soundtrack (`src/music.js`: soft warm elevator-jazz chords, dreamy bell arpeggios, round bass) plays when you enter the hub. Append `?map=test` to the URL for the older obstacle test course (`src/map.js`), which is what the automated tests use.
+By default the page opens the **cozy tree-hollow hub** (`src/hub.js`): a small, safe, warm hollow sculpted inside a giant tree trunk — displaced bark walls with ribs and root flare, two real carved arch openings rimmed with roots that lead into black fog (no exterior world yet), a lumpy mossy floor, thick roots flowing down the walls, a leafy canopy with a skylight hole, hanging lanterns and warm breathing light. An original procedural soundtrack (`src/music.js`: a 16-bar lounge bossa at 82 BPM with electric-piano comping, round bass, soft brushes, pads, bell arpeggios and a two-part melody) plays when you enter the hub. Append `?map=test` to the URL for the older obstacle test course (`src/map.js`), which is what the automated tests use.
 
 ## The movement
 
