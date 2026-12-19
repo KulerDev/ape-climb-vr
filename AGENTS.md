@@ -26,6 +26,90 @@ agents normally verify only with the Node tests and a local browser preview.
   model tests + README in one commit, agent docs separately. Never commit
   credentials, tokens, or local preview harnesses.
 
+## World and hub (`src/hub.js`, `src/music.js`)
+
+- Default world is `src/hub.js`: a warm, hand-painted-cave low-poly hollow,
+  slightly elongated along Z (`EX_Z = 0.34`; floor radius ~2.1–2.5 m, low
+  uneven ceiling ~2.0–2.6 m, 34 faceted wall columns × 8 rows). Walls, floor
+  and ceiling use soft painted canvas tiles (`paintTex`, `LinearFilter` +
+  mipmaps + `RepeatWrapping`; no pixel blocks on the cave surfaces) and close
+  warm vertex colours. **Do not add a separate plank texture:** the painted
+  floor/wall textures are this world's "wood". An asymmetric back bay
+  (columns 15–21, `BAY`) holds an organic ~0.5 m high ledge (`PLAT_PTS`,
+  `makeSlabGeometry`): top = floor-painted texture, sides/rise = wall-painted
+  texture; collision is adaptive z-slices (`PLAT_BOXES`, named `platform`),
+  denser where the footprint edge runs steeply in x so each slice stays
+  within ~1 cm of the painted edge. The bay wall carries a big **CHANGE LOG**
+  board (`BOARD` 1.4 × 0.7 m, canvas 200 × 100, 4 pages in `CHANGELOG`,
+  newest first) on an organic backing panel (`BACKING` 2.08 × 0.98 m) with
+  three A4 flyers (NEWS, SOON, Beta 0.0.1; outside the frame, no overlap).
+  Flip pages by touching the board in VR (`hub.update(time, player)` checks
+  `lastLeft/RightHandPosition` in board-local space, 550 ms latch), clicking
+  the canvas in desktop (left third local x > 0.16 = previous; otherwise
+  next), or ←/→ (`window` keydown). **Every project change must be added as a
+  line on the top (first) page of `CHANGELOG` in `src/hub.js`.**
+- Two openings (`EXIT_COLS = [0, 11]`) are irregular **arches touching the
+  floor** (`archLocal`: flat feet on y=0, half-rounded uneven shoulders/leaning
+  top, not perfect circles), built by `makeOpeningGeometry` (a wall patch
+  replacing 5 skipped faces, outer rim exactly the neighbour lat vertices,
+  inner rim the arch, swept by polar angle) plus a short receding
+  `makeTunnelGeometry` that fades to black; no exterior world is modelled.
+  Collision skips the same 5 wall faces per opening (`EXIT_FACES`) and
+  rebuilds the visible opening patch as a polar fan of thin `arch` slabs
+  using the same angle samples/hits, with slab fronts recessed a few mm
+  behind the paint and radially subdivided; the two short bay-shoulder wall
+  faces (14, 21) use 2.2 cm backing, normal wall faces 12 cm, and tunnel
+  sleeves get thin `tunnel-floor` / `tunnel-wall` slabs. Passage stays open
+  at least ±0.52 m wide up to ~1.0 m high with an apex around 1.32 m. There
+  is no black-fog backstop mesh; the black comes from `scene.background` and
+  the dark tunnel.
+- Wall colliders are built from the exact jittered lat vertices of every
+  visible painted wall quad (`columnRows`), split bilinearly where a quad
+  twists/gets wide, with the winding-based outward normal (column edges run
+  CCW around the cave, including bay shoulders) so thickness sits behind the
+  paint. Floor collision is one flat sector per wall column reaching the
+  visible floor edge (`roundR(a,0)+0.16`, bay columns out to their bay
+  vertex) and ending at the short tunnel sleeves — no invisible apron.
+- A proper floor-standing wooden desk (`DESK` 1.35 × 0.68 m, top 0.76 m, four
+  legs on the floor, yaw −π/2 against the +X wall) carries the classic beige
+  computer: a bigger CRT (`PC.monW/H = 0.86 × 0.62 m`) on a chunky horizontal
+  case, a plain white `MeshBasicMaterial` screen for now, keyboard, mouse,
+  floppy slot/LED and cable. A wooden chair with a cushion (`CHAIR`, seat
+  0.46 m, back 0.56 m) is tucked in front facing the desk. Collision boxes
+  use the same `DESK`/`PC`/`CHAIR` local numbers for the tabletop, four legs,
+  case, monitor, keyboard, mouse, seat, cushion, back, back cap, stretcher
+  and four legs. Nearby are pixel notes, magenta and teal point lights.
+  Larger framed crates (0.78 × 0.64 × 0.66 etc., built from the painted floor
+  texture with corner posts, collision `crate-big/mid/small`) carry a candle;
+  a cream floor lamp stands beside them (three tight `lamp-base/pole/shade`
+  boxes). Bunting (colored triangle flags + cord line, no collision) is
+  strung across the bay front and both side walls. A real ceiling hole
+  (`HOLE`) shows a blocky twilight sky, plus 46 drifting pixel-dust `Points`.
+  **Lighting is tuned and approved — leave colour/intensity/positions alone**
+  (hemisphere `0xffe6c8/0x6a4634 0.82`, directional `0xffd8b0 0.32`, sky-hole
+  `0xffc27a 8.2`, bay `0xffb870 2.9`, pink `0xff5fc8 2.0`, PC `0x63e6d2 4.4`,
+  lamp `0xffc070 2.5`, candle `0xffa94d 1.45`, fog `FogExp2(0x0d0805, 0.03)`).
+  Spawn is `(0, 0, 0.12)` facing the front arch (`HUB_SPAWN_YAW = 0`);
+  `HUB_KILL_Y = -4` respawns you if you leave an arch and fall. Desktop orbit
+  starts at `Math.PI` (facing the bay/board) and slowly circles at 1.2 m
+  radius, camera height 1.55 m.
+- `src/music.js` (`createHubMusic`, returns `{ start, stop, resume }`) is the
+  current hub soundtrack: a procedural Web Audio piano transcription (no
+  audio files; `src/music_old_ai.js` is the earlier unused soundtrack).
+  `start()` is idempotent, creates the context lazily on the first user
+  gesture/key or VR entry, always calls `kick()` (`ctx.resume()`) when
+  suspended, and schedules notes only while `ctx.state === 'running'`;
+  `src/main.js` calls `wakeAudio()` on `pointerdown`/`keydown`/`touchend`,
+  before/after `requestSession`, resumes in `xrFrame`, and calls `stop()`
+  when the XR session ends. `?map=test` has no hub music.
+- `?map=test` loads the old obstacle course from `src/map.js`. `src/main.js`
+  selects the world, skips building box meshes for hub collision boxes,
+  forwards canvas `pointerdown` to `hub.pointer(clientX, clientY, camera)`,
+  passes `(time, player)` to `hub.update`, and exposes `window.__game`
+  (including `hub` for debugging). Do not touch `src/model.js`,
+  `src/handData.js`, `src/player.js` or `src/physics.js` for hub work — the
+  hand model and locomotion are owned separately.
+
 ## Model overview (`src/model.js`)
 
 `GorillaModel.update(player)` only reads the player; it never writes to the
@@ -251,8 +335,12 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
   **not** part of the repository; if you recreate one, always cache-bust ES
   module imports (`?v=Date.now()`), because a plain static server may serve
   stale modules.
-- Agents cannot verify on a real headset; report honestly that only Node
-  tests/preview were run, and let the owner confirm in Quest 3.
+- Agents normally cannot wear the headset: a Quest 3 connected over USB can
+  be used to open the local page in Quest Browser and inspect it via
+  `adb forward tcp:9222 localabstract:chrome_devtools_remote` + Playwright
+  `connectOverCDP` (page load, WebGL render, XR support), but starting and
+  feeling an immersive session still needs the owner wearing it. Report
+  honestly what was and was not verified in VR.
 
 ## Recent decisions log
 
@@ -344,6 +432,45 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
   Tests (8 model / 27 total) and docs updated; verified only with Node tests
   + local browser preview renders — not on a real headset, owner confirms on
   Quest 3.
+- **Hub collision-matching + desk/chair round (current, after `1605bda`):**
+  owner asked for all map collisions to match the textured geometry, the
+  table to stand on the floor and be bigger (the computer especially), a
+  plain white screen for now, and a chair beside the table; also connected
+  their Quest 3 over USB. Done in `src/hub.js`: the old shelf computer was
+  replaced by a floor-standing desk against the +X wall (`DESK`), a bigger
+  CRT (`0.86 × 0.62 m`) on a horizontal case with a plain white
+  `MeshBasicMaterial` screen, keyboard/mouse, and a tucked-in wooden chair
+  (`CHAIR`); each visible part has its own tight collider. Wall colliders are
+  built from the exact jittered lat vertices of each painted wall quad
+  (bilinear splitting where quads twist; 2.2 cm backing on bay shoulders
+  faces 14/21, 12 cm elsewhere) with the winding-based outward normal.
+  The arch patch colliders mirror the visible polar fan (same samples/hits,
+  thin 10 cm `arch` slabs, radially subdivided); tunnel sleeves use thin
+  `tunnel-floor` / `tunnel-wall` slabs; the ledge uses adaptive z-slices
+  (`PLAT_BOXES`, ~1 cm edge tolerance); floor sectors reach only to the
+  wall/tunnel ends (no invisible apron); crates and lamp got tight boxes.
+  World now has 1576 boxes: 726 `trunk`, 482 `arch`, 224 `platform`, 70
+  `tunnel-wall`, 34 `floor`, 16 `tunnel-floor`, plus props. Ray probe (9
+  origins × 6 heights × 72 horizontal + 36 slanted shell-only rays, 5320
+  steep both-hit): p50 0.8 cm, p90 2.0 cm, p99 3.5 cm, 3 rays >6 cm (all
+  grazing the opening-1 fan edge at the bay-mouth corner, physically flush),
+  zero collider-only room rays. Passage clearance grid clear at least
+  ±0.52 m wide up to ~1.0 m, apex ~1.32 m. `src/main.js` only adds `hub` to
+  `window.__game` for debugging. Board top page lists the 7 new lines.
+  Verified: `node --check`, `npm test` (27 pass after the hand rework),
+  desktop browser preview (screenshots of desk/chair/PC, bay/board, front
+  arch; board flips via ←/→, desktop click left/right, VR-hand-touch
+  simulation with 550 ms latch; music start/stop smoke, zero app console
+  errors except a benign favicon 404). Quest 3 over USB:
+  `adb reverse tcp:8080 tcp:8080`, opened `http://localhost:8080/` in Quest
+  Browser via adb, inspected via `adb forward tcp:9222
+  localabstract:chrome_devtools_remote` + Playwright `connectOverCDP`: page
+  title "Ape Climb VR", `window.__game` present, WebGL canvas renders the
+  hub, `navigator.xr.isSessionSupported` = true, status "Ready...". A CDP
+  click on ENTER VR did not enter VR while the headset was not being worn
+  (request stayed pending / reported an already active session); immersive
+  VR still needs the owner to wear and confirm in the headset. Do not treat
+  CDP clicks as a real VR test.
 - Known simplifications: fingers are static (no finger tracking, pivots
   unrotated); hand pieces are sealed simple wedges whose roots sit inside /
   flush with the palm; no body or head mesh yet; `makeFurTexture` is

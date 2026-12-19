@@ -2,6 +2,14 @@
 
 A WebXR game that runs in the browser (Quest Browser) and uses arm-based locomotion like Gorilla Tag. There's no joystick movement: you push the ground and walls with your hands to run, jump and climb. It comes with a test map full of obstacles.
 
+## Hub (default world, `src/hub.js`)
+
+The default page opens a warm, safe painted-cave retro hollow: a slightly elongated low-poly cave (~2.1 m across, low ceiling ~2.0–2.6 m, 34 × 8 faceted wall columns) with soft painted canvas textures. Walls, floor and ceiling share one painterly family, and that painted texture doubles as this world's "wood" for the built-in ledge, desk, chair, crates, board backing and computer. The back bay is deeper and asymmetric, with a ~0.5 m high organic ledge (floor-paint top, wall-paint sides) holding a big **CHANGE LOG** board (1.4 × 0.7 m screen, 4 pages, newest first) and three A4 flyers, one reading **Beta 0.0.1**. Flip pages by touching the board in VR, clicking its left third / right side on desktop, or pressing ← / →. Two irregular **arch mouths touching the floor** open through short dark receding tunnels into black fog; there is no exterior world.
+
+A proper floor-standing wooden desk (1.35 × 0.68 m, top at 0.76 m, four legs on the floor) stands against the +X wall carrying the classic beige computer: a much bigger CRT (0.86 × 0.62 m) on a chunky horizontal case, a **plain white screen for now**, keyboard, mouse, floppy slot and LED. A wooden chair with a cushion is tucked in front facing the desk. Nearby are larger framed crates with a corner candle, a cream floor lamp, pixel notes, bunting under the ceiling, a ceiling hole onto the blocky twilight sky and drifting warm pixel dust. The warm lighting (hemisphere + directional fill, sky-hole, bay, lamp, candle, PC and magenta point lights) is kept at the approved look.
+
+Collision follows the visible geometry closely: wall boxes are built from the exact jittered lat vertices of every painted wall face (split bilinearly where a quad twists, with thin backing on the bay-shoulder faces), the arch patches mirror the visible polar fan, the tunnel sleeves have thin floor/wall slabs, the ledge uses adaptive z-slices, and the desk, computer, chair, crates and lamp each have tight boxes matching their visible parts. The floor ends at the short tunnel sleeves, so there is no invisible apron beyond the arches. The soundtrack (`src/music.js`, original procedural Web Audio synthesis, no audio files) starts on the first gesture or when entering VR, re-unlocks itself if Web Audio is suspended/interrupted, and stops when the VR session ends. Append `?map=test` to the URL for the older obstacle test course (`src/map.js`). Every project change should get a line on the first page of the in-world change log (`CHANGELOG` in `src/hub.js`).
+
 ## The movement
 
 `src/player.js` is a **line-by-line port** of [`Player.cs` from GorillaLocomotion](https://github.com/Another-Axiom/GorillaLocomotion) (MIT, Another Axiom), the open-source locomotion system behind Gorilla Tag. The values come from its `Gorilla Rig` prefab:
@@ -50,7 +58,7 @@ The body is intentionally absent: in multiplayer a third-person body/head can be
 npm start                         # serves on :8080 (HTTP) and :8443 (HTTPS)
 adb reverse tcp:8080 tcp:8080     # Quest connected over USB
 ```
-Then open `http://localhost:8080` in the Quest Browser.
+Then open `http://localhost:8080` in the Quest Browser. Verified on a Quest 3 over USB: `adb reverse` + opening the local URL loads the hub in Quest Browser with WebGL rendering and WebXR reported as supported; entering the immersive session still needs the headset to be worn and confirmed by the owner.
 
 **Option C: over Wi-Fi.** Open `https://<PC-IP>:8443` and accept the self-signed certificate.
 
