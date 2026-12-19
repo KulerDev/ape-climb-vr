@@ -94,14 +94,38 @@ agents normally verify only with the Node tests and a local browser preview.
   starts at `Math.PI` (facing the bay/board) and slowly circles at 1.2 m
   radius, camera height 1.55 m.
 - `src/music.js` (`createHubMusic`, returns `{ start, stop, resume }`) is the
-  current hub soundtrack: a procedural Web Audio piano transcription (no
-  audio files; `src/music_old_ai.js` is the earlier unused soundtrack).
+  current hub soundtrack, “Dawn of the Hollow”: a transformed, fully
+  procedural Web Audio arrangement of the owner's attached “Dawn of the
+  Doors” m4a (the recording is never shipped or sampled; `src/music_old_ai.js`
+  is the earlier unused soundtrack). The source was transcribed as 64 bars of
+  4/4 at ~72 BPM with a repeating B–D–G–A chord loop and two 4-bar lead
+  themes (A: A#4–C#5 / D5–G4 / A4–E4 / G4–F#4; B: B4–C#5 / D5–E5 / F#5–A5 /
+  B5–F#5; syncopated pairs at ~beats 3.5 and 4.5, the second note
+  anticipating the next bar's chord); the earlier MIDI-derived
+  piano transcription (`06946ed`) sounded unlike the track and was replaced.
+  The new score is transposed down a whole tone to A–C–F–G and played at
+  76 BPM (beat = 60/76 s, bar = 3.158 s) for 15 four-bar cycles = 60 bars
+  (189.47 s, loops seamlessly). It keeps the two source themes and adds an
+  original answer theme C (E5–D5 / C5–A4 / A4–G4 / F4–E4), a sparse high
+  “Lift” (B5, C6, G5, E5), an 8-bar bridge (F–G–A–C, F–G–C–G with rising
+  pairs), a counter-line on beat 2, an intro (pad/bass/quarter-note arps)
+  and an outro that loops into it. Voices: triangle+detuned-saw pad through
+  a slow lowpass, sub bass (sine + triangle + octave-below sine), glass
+  bell (decaying sine partials + tine noise), felt piano (additive partials
+  + hammer tick), music-box pluck arpeggio (8ths; 16th shimmer in fuller
+  cycles), soft heartbeat kick + noise shaker, slow band-passed wind swells
+  and a synthetic stereo convolution room (2.8 s IR) + dotted-eighth echo.
+  `buildEvents()` expands `CYCLES`/`THEMES`/`CHORDS` into ~1440 sorted
+  events scheduled with a 1.6 s lookahead, the same re-anchor rule, and
+  `if (i >= EVENTS.length) { i = 0; base += TOTAL; }` for the loop.
   `start()` is idempotent, creates the context lazily on the first user
   gesture/key or VR entry, always calls `kick()` (`ctx.resume()`) when
   suspended, and schedules notes only while `ctx.state === 'running'`;
-  `src/main.js` calls `wakeAudio()` on `pointerdown`/`keydown`/`touchend`,
-  before/after `requestSession`, resumes in `xrFrame`, and calls `stop()`
-  when the XR session ends. `?map=test` has no hub music.
+  `stop()` fades the master over 0.7 s, clears timers and disconnects the
+  buses after 1.1 s. `src/main.js` calls `wakeAudio()` on
+  `pointerdown`/`keydown`/`touchend`, before/after `requestSession`,
+  resumes in `xrFrame`, and calls `stop()` when the XR session ends.
+  `?map=test` has no hub music.
 - `?map=test` loads the old obstacle course from `src/map.js`. `src/main.js`
   selects the world, skips building box meshes for hub collision boxes,
   forwards canvas `pointerdown` to `hub.pointer(clientX, clientY, camera)`,
@@ -518,7 +542,11 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
   grazing the opening-1 fan edge at the bay-mouth corner, physically flush),
   zero collider-only room rays. Passage clearance grid clear at least
   ±0.52 m wide up to ~1.0 m, apex ~1.32 m. `src/main.js` only adds `hub` to
-  `window.__game` for debugging. Board top page lists the 7 new lines.
+  `window.__game` for debugging. Board top page now lists 8 lines (the board
+  tightens spacing to 8 px when there are more than 7): `NEW HUB TUNE: DAWN,
+  REARRANGED` first, the reference-hand note `NEW HANDS FROM REFERENCE MODEL`
+  last, and the old floor/wood notes merged into `WOOD FLOOR/WALL, ENDS AT
+  ARCH`.
   Verified: `node --check`, `npm test` (27 pass after the hand rework),
   desktop browser preview (screenshots of desk/chair/PC, bay/board, front
   arch; board flips via ←/→, desktop click left/right, VR-hand-touch
@@ -533,6 +561,39 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
   (request stayed pending / reported an already active session); immersive
   VR still needs the owner to wear and confirm in the headset. Do not treat
   CDP clicks as a real VR test.
+- **Hub soundtrack rework (current):** owner attached the “Dawn of the Doors”
+  m4a and asked for that real tune in the hub, altered/re-converted enough to
+  avoid problems. Analysis of the attached file (decoded 213.44 s, 48 kHz
+  stereo): slow ambient piece, 64 bars of 4/4 at ~72 BPM, chord cycle
+  B → D → G → A repeated 16 times, two 4-bar lead themes with syncopated
+  note pairs around beats 3.5–4.5 (theme A: A#4–C#5 / D5–G4 / A4–E4 / G4–F#4;
+  theme B: B4–C#5 / D5–E5 / F#5–A5 / B5–F#5), ~94 % of energy below 250 Hz.
+  The old
+  `src/music.js` (~65 KB MIDI-derived additive piano transcription, commit
+  `06946ed`) did not match the audio (median note 0.03 s, bass-heavy,
+  chroma mismatch) and was replaced. New `src/music.js` = “Dawn of the
+  Hollow”: fully procedural Web Audio arrangement (no audio files, the m4a
+  is not shipped/sampled), transposed down 2 semitones to A–C–F–G, 76 BPM,
+  60 bars = 189.47 s seamless loop. Keeps themes A and B, adds original
+  answer theme C, sparse high Lift, 8-bar bridge (F–G–A–C / F–G–C–G),
+  beat-2 counter-line, intro/outro, and new voices (pad, sub bass, glass
+  bell, felt piano, music-box arpeggio, soft kick/shaker, wind, synthetic
+  2.8 s convolution room, dotted-eighth echo). `buildEvents()` creates 1443
+  sorted events; scheduler keeps the old `kick`/lookahead/re-anchor/loop
+  logic and `{ start, stop, resume }` API. Board top page first line:
+  `NEW HUB TUNE: DAWN, REARRANGED` (8 lines together with the owner's
+  `NEW HANDS FROM REFERENCE MODEL` note); README/AGENTS updated.
+  Verified: `node --check` (music/hub/main), `npm test` 27/27; fake
+  Web Audio harness ran the real module through two loops (4815 scheduled
+  sources, 0 param/start-stop problems, loop wrap exactly +189.474 s,
+  stop clears timers, restart/rapid toggles OK); desktop browser preview
+  (fresh load: no context before gesture; pointerdown starts ctx running;
+  intro RMS 0.080/peak 0.25, verse RMS 0.090/peak 0.30, climax-slice RMS
+  0.119–0.124/peak 0.48–0.50; stop → RMS 0; restart and repeated `start()`
+  OK; only benign favicon 404 in console); hub screenshot shows the board
+  with the new first line and unchanged room. Not auditioned by ear by the
+  agent and not tested in an immersive headset session — owner should
+  listen on Quest 3 and report mix/taste tweaks.
 - Known simplifications: fingers are static (no finger tracking, pivots
   unrotated); hand pieces are cut from one reference surface into
   palm / finger / thumb meshes that meet edge-to-edge at rest (rotating a
