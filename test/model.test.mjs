@@ -6,6 +6,7 @@ import {
   GorillaModel, SHOULDERS, WRIST_LOCAL, WRIST_ANAT, ARM_SEGMENTS, SIDES, HAND_TURN,
   FUR_COLOR, HAND_COLOR, gripQuatForHandFrame,
 } from '../src/model.js';
+import { HAND_WRIST, HAND_PIECES, superellipsePoint } from '../src/handData.js';
 import { buildWorld } from '../src/map.js';
 
 const V = (x, y, z) => new Vector3(x, y, z);
@@ -167,8 +168,9 @@ function assertGlued(p, m, eps = 1e-6) {
     }
     assert.ok(nearestWrist < 1e-4, `${side} tube passes through the wrist`);
 
-    // dynamic wrist bridge: closed skin between the forearm's last ring and
-    // the palm opening, drawn with the same fur material as the arm
+    // rigid wrist bridge: a fixed fur loft in the hand frame from the circular
+    // forearm ring at WRIST_ANAT to the palm's wrist cut at HAND_WRIST.z, drawn
+    // with the same fur material as the arm and hand
     const wristMesh = a.wristMesh;
     assert.ok(wristMesh && wristMesh.isMesh, `${side} wrist bridge mesh exists`);
     assert.equal(wristMesh.name, `wrist-${side}`, `${side} wrist bridge is named`);
@@ -183,48 +185,67 @@ function assertGlued(p, m, eps = 1e-6) {
       assert.ok(Math.abs(len - 1) < 1e-3, `${side} wrist bridge normals are unit length (${len})`);
       assert.ok(Number.isFinite(wuv.getX(i)) && Number.isFinite(wuv.getY(i)), `${side} wrist bridge uvs are finite`);
     }
-    // first bridge ring coincides with the forearm tube's last ring
+    const cols = HAND_WRIST.segments + 1;
+    const rows = 6;
+    assert.equal(wpos.count, rows * cols, `${side} wrist bridge is a fixed 6 x ${cols} loft`);
+    // the wrist bridge lives rigidly in the hand rig frame
+    const rigQ = a.rig.getWorldQuaternion(new Quaternion());
+    const wristQ = wristMesh.getWorldQuaternion(new Quaternion());
+    assert.ok(wristQ.angleTo(rigQ) < 1e-5, `${side} wrist bridge shares the hand rig orientation`);
+    assert.ok(wristMesh.getWorldPosition(new Vector3()).distanceTo(hand) < eps, `${side} wrist bridge is centred on the physical hand`);
+    const wristWorld = (i, out = new Vector3()) => out.fromBufferAttribute(wpos, i).applyMatrix4(wristMesh.matrixWorld);
+    const wristNormalWorld = (i, out = new Vector3()) => out.fromBufferAttribute(wnrm, i).applyQuaternion(wristQ);
+    // first bridge ring is a circular hoop on the wrist axis and coincides
+    // with the forearm tube's last ring: positions, normals and UVs
     const armPos = a.geometry.attributes.position;
+    const armNrm = a.geometry.attributes.normal;
     const armUv = a.geometry.attributes.uv;
     const armStride = (armPos.count - 1) / ringCount;
+    assert.equal(armStride, cols, `${side} forearm and wrist bridge share the radial resolution`);
     const lastBase = (ringCount - 1) * armStride;
-    const bridgeCols = wpos.count / 6;
-    for (let j = 0; j < armStride - 1; j++) {
-      const p = V().fromBufferAttribute(armPos, lastBase + j);
-      let best = -1;
-      let bestD = Infinity;
-      for (let k = 0; k < bridgeCols; k++) {
-        const d = V(wpos.getX(k), wpos.getY(k), wpos.getZ(k)).distanceTo(p);
-        if (d < bestD) { bestD = d; best = k; }
-      }
-      assert.ok(bestD < 1e-5, `${side} wrist bridge ring 0 joins the forearm ring (${bestD})`);
-      assert.ok(Math.abs(wuv.getX(best) - armUv.getX(lastBase + j)) < 1e-4, `${side} wrist bridge U matches the forearm at the join`);
-      assert.ok(Math.abs(wuv.getY(best) - armUv.getY(lastBase + j)) < 1e-4, `${side} wrist bridge V matches the forearm at the join`);
+    const wristAxis = V(0, 0, 1).applyQuaternion(rigQ);
+    for (let j = 0; j <= HAND_WRIST.segments; j++) {
+      const ringP = V().fromBufferAttribute(armPos, lastBase + j);
+      assert.ok(ringP.distanceTo(wristWorld(j)) < 1e-5, `${side} wrist bridge ring 0 joins the forearm ring (${j})`);
+      assert.ok(Math.abs(wuv.getX(j) - armUv.getX(lastBase + j)) < 1e-4, `${side} wrist bridge U matches the forearm at the join (${j})`);
+      assert.ok(Math.abs(wuv.getY(j) - armUv.getY(lastBase + j)) < 1e-4, `${side} wrist bridge V matches the forearm at the join (${j})`);
+      const armN = V().fromBufferAttribute(armNrm, lastBase + j);
+      assert.ok(armN.distanceTo(wristNormalWorld(j)) < 1e-3, `${side} wrist bridge normals match the forearm at the join (${j})`);
+      // the open forearm end is a round hoop centred on the wrist, square to the hand axis
+      assert.ok(Math.abs(ringP.distanceTo(a.wrist) - a.ringRadii[ringCount - 1]) < 1e-4, `${side} forearm ends in a circular wrist hoop`);
+      assert.ok(Math.abs(ringP.clone().sub(a.wrist).dot(wristAxis)) < 1e-4, `${side} forearm wrist hoop lies in the hand's wrist plane`);
     }
-    // last bridge ring coincides with the palm's wrist cut contour (positions and UVs)
+    // last bridge ring coincides with the palm's wrist cut contour exactly:
+    // same hand frame, positions, normals and fur UVs continue without a seam
     const palm = a.rig.getObjectByName(`palm-${side}`);
     const ppos = palm.geometry.attributes.position;
+    const pnrm = palm.geometry.attributes.normal;
     const puv = palm.geometry.attributes.uv;
-    const lastRingBase = 5 * bridgeCols;
-    let cutVerts = 0;
-    for (let i = 0; i < ppos.count; i++) {
-      if (ppos.getZ(i) <= 0.0849) continue;
-      cutVerts++;
-      const pw = V().fromBufferAttribute(ppos, i).applyMatrix4(palm.matrixWorld);
+    const lastRingBase = (rows - 1) * cols;
+    for (let i = 0; i < HAND_WRIST.segments; i++) {
+      assert.ok(Math.abs(ppos.getZ(i) - HAND_WRIST.z) < 1e-6, `${side} palm cut vertex ${i} sits on the wrist plane`);
       let best = -1;
       let bestD = Infinity;
-      for (let k = 0; k < bridgeCols; k++) {
+      for (let k = 0; k < HAND_WRIST.segments; k++) {
         const idx = lastRingBase + k;
-        const d = V(wpos.getX(idx), wpos.getY(idx), wpos.getZ(idx)).distanceTo(pw);
+        const d = Math.hypot(wpos.getX(idx) - ppos.getX(i), wpos.getY(idx) - ppos.getY(i), wpos.getZ(idx) - ppos.getZ(i));
         if (d < bestD) { bestD = d; best = k; }
       }
-      assert.ok(bestD < 2e-4, `${side} wrist bridge last ring meets the palm opening (${bestD})`);
+      assert.ok(bestD < 1e-5, `${side} wrist bridge last ring meets the palm opening (${i}: ${bestD})`);
       const idx = lastRingBase + best;
+      assert.ok(Math.hypot(wnrm.getX(idx) - pnrm.getX(i), wnrm.getY(idx) - pnrm.getY(i), wnrm.getZ(idx) - pnrm.getZ(i)) < 1e-3,
+        `${side} wrist bridge normals continue the palm at the opening`);
       const du = Math.abs(wuv.getX(idx) - puv.getX(i));
-      assert.ok(Math.min(du, 1 - du) < 2e-3, `${side} wrist bridge U continues the palm fur UVs`);
+      assert.ok(Math.min(du, 1 - du) < 1e-4, `${side} wrist bridge U continues the palm fur UVs`);
       assert.ok(Math.abs(wuv.getY(idx) - puv.getY(i)) < 1e-4, `${side} wrist bridge V continues the palm fur UVs`);
     }
-    assert.ok(cutVerts >= 82, `${side} wrist bridge closes the whole palm cut contour (${cutVerts} vertices)`);
+    // the duplicated texture seam columns of the bridge are welded
+    for (let r = 0; r < rows; r++) {
+      const a0 = r * cols;
+      const a1 = a0 + cols - 1;
+      assert.ok(wristWorld(a0).distanceTo(wristWorld(a1)) < 1e-5, `${side} wrist bridge seam is welded (row ${r})`);
+      assert.ok(wristNormalWorld(a0).distanceTo(wristNormalWorld(a1)) < 1e-3, `${side} wrist bridge seam normals are welded (row ${r})`);
+    }
   }
 }
 
@@ -249,7 +270,7 @@ test('shoulders sit beside the headset and follow head yaw only (no pitch/roll)'
 test('each arm is one seamless tube with a shoulder cap, a bent elbow and a wrist', () => {
   const p = new GorillaPlayer(buildWorld());
   const m = new GorillaModel();
-  // two arm tubes, two dynamic wrist bridges and two hand groups, no ball joints
+  // two arm tubes, two rigid wrist bridges and two hand groups, no ball joints
   assert.equal(m.root.children.length, 6, 'one arm tube, one wrist bridge and one hand group per side');
   assert.deepEqual(m.root.children.map((c) => c.name), [
     'arm-left', 'wrist-left', 'hand-left', 'arm-right', 'wrist-right', 'hand-right',
@@ -350,10 +371,10 @@ test('hands are turned inward by HAND_TURN in the rig (palm-down, grip and forwa
     assert.ok(WRIST_LOCAL[side].clone().dot(f.wrist) > 0.02, `${side} wrist point lies on the wrist side`);
     // the sculpted hand parts sit where the turned rig says
     const handPos = m.arms[side].handPos;
-    assert.ok(worldOffset(f.rig.getObjectByName(`thumb-pivot-${side}`), handPos).dot(f.thumbAxis) > 0.03, `${side} thumb grows from the thumb side`);
+    assert.ok(worldOffset(f.rig.getObjectByName(`thumb-pivot-${side}`), handPos).dot(f.thumbAxis) > 0.02, `${side} thumb grows from the thumb side`);
     assert.ok(worldOffset(f.rig.getObjectByName(`thumb-${side}`), handPos).dot(f.thumbAxis) > 0.02, `${side} thumb reaches the thumb side`);
     for (let i = 0; i < 2; i++) {
-      assert.ok(worldOffset(f.rig.getObjectByName(`finger-${side}-${i}`), handPos).dot(f.knuckles) > 0.04, `${side} finger ${i} reaches along the fingers`);
+      assert.ok(worldOffset(f.rig.getObjectByName(`finger-${side}-${i}`), handPos).dot(f.knuckles) > 0.035, `${side} finger ${i} reaches along the fingers`);
     }
     assert.ok(worldOffset(f.rig.getObjectByName(`palm-${side}`), handPos).length() < 0.01, `${side} palm is centred on the physical hand`);
   }
@@ -405,7 +426,7 @@ test('hands are turned inward by HAND_TURN in the rig (palm-down, grip and forwa
     assert.ok(f.wrist.dot(V(0, 0, 1)) > 0.9, `${side} wrist points back toward the arm`);
     const handPos = m.arms[side].handPos;
     const thumbBase = worldOffset(f.rig.getObjectByName(`thumb-pivot-${side}`), handPos);
-    assert.ok(thumbBase.dot(f.thumbAxis) > 0.03 && thumbBase.y > 0, `${side} thumb sits on the inner/upper side of the palm`);
+    assert.ok(thumbBase.dot(f.thumbAxis) > 0.02 && thumbBase.y > 0, `${side} thumb sits on the inner/upper side of the palm`);
   }
 });
 
@@ -483,39 +504,43 @@ test('each hand is a sculpted fur hand: shared arm material and UVs, two fingers
       assert.ok(uMax - uMin > 0.05 && vMax - vMin > 0.01, `${side} ${mesh.name} UVs cover the fur texture`);
     }
 
-    // ---- palm: sculpted hand mesh, wider than the wrist and deep ----
+    // ---- palm: a slim, compact palm that narrows into the finger roots ----
     const geo = palm.geometry;
     geo.computeBoundingBox();
     const size = geo.boundingBox.getSize(new Vector3());
-    assert.ok(size.x > 0.10 && size.x < 0.115, `${side} palm is hand-sized (${size.x.toFixed(3)} m wide)`);
-    assert.ok(size.z > 0.14 && size.z < 0.17, `${side} palm + wrist cuff spans the hand length (${size.z.toFixed(3)} m)`);
-    assert.ok(size.y > 0.085 && size.y < 0.11, `${side} sculpted palm has organic thickness (${size.y.toFixed(3)} m)`);
-    assert.ok(geo.index.count / 3 > 400, `${side} palm is the smooth sculpted hand mesh (${geo.index.count / 3} triangles)`);
-    // palm opening matches the forearm ring; the dynamic wrist bridge spans
-    // from the open forearm end to this cut contour
-    const wristReach = geo.attributes.position.array;
-    let wristEdge = -Infinity;
-    let wristRadius = 0;
-    for (let i = 0; i < wristReach.length; i += 3) {
-      if (wristReach[i + 2] > wristEdge) wristEdge = wristReach[i + 2];
-      if (wristReach[i + 2] > 0.08) {
-        wristRadius = Math.max(wristRadius, Math.hypot(wristReach[i], wristReach[i + 1] - 0.0025));
-      }
+    assert.ok(size.x > 0.068 && size.x < 0.086, `${side} palm is compact and hand-sized (${size.x.toFixed(3)} m wide)`);
+    assert.ok(size.z > 0.115 && size.z < 0.14, `${side} palm spans only the palm length (${size.z.toFixed(3)} m long)`);
+    assert.ok(size.y > 0.028 && size.y < 0.045, `${side} palm is flat and slim (${size.y.toFixed(3)} m thick)`);
+    assert.ok(geo.index.count / 3 > 700, `${side} palm is a smooth lofted mesh (${geo.index.count / 3} triangles)`);
+    // the wrist opening is the HAND_WRIST superellipse cut, one ring of vertices
+    const palmPos = geo.attributes.position.array;
+    const mirrorX = side === 'left' ? 1 : -1;
+    for (let i = 0; i < HAND_WRIST.segments; i++) {
+      const th = (i / HAND_WRIST.segments) * Math.PI * 2;
+      const [ex, ey] = superellipsePoint(HAND_WRIST.halfWidth, HAND_WRIST.halfHeight, HAND_WRIST.exponent, th);
+      assert.ok(Math.abs(palmPos[i * 3] - mirrorX * ex) < 1e-5 && Math.abs(palmPos[i * 3 + 1] - (HAND_WRIST.centerY + ey)) < 1e-5,
+        `${side} palm wrist cut vertex ${i} lies on the superellipse`);
+      assert.ok(Math.abs(palmPos[i * 3 + 2] - HAND_WRIST.z) < 1e-6, `${side} palm wrist cut vertex ${i} lies on the wrist plane`);
     }
-    let forearmWristRadius = 0;
-    let nearest = Infinity;
-    for (let i = 0; i < a.ringRadii.length - 1; i++) {
-      const d = Math.hypot(
-        a.ringCenters[i * 3] - a.wrist.x, a.ringCenters[i * 3 + 1] - a.wrist.y, a.ringCenters[i * 3 + 2] - a.wrist.z,
-      );
-      if (d < nearest) { nearest = d; forearmWristRadius = a.ringRadii[i]; }
+    let cutVerts = 0;
+    for (let i = 0; i < palmPos.length; i += 3) {
+      if (Math.abs(palmPos[i + 2] - HAND_WRIST.z) < 1e-6) cutVerts++;
     }
-    assert.ok(wristRadius > 0.048 && wristRadius < 0.058, `${side} palm wrist opening is hand-sized (${wristRadius.toFixed(4)} m)`);
-    assert.ok(Math.abs(wristRadius - forearmWristRadius) < 0.007, `${side} palm opening (${wristRadius.toFixed(4)}) matches the forearm tube (${forearmWristRadius.toFixed(4)})`);
-    assert.ok(Math.abs(wristEdge - 0.0855) < 0.001, `${side} palm wrist contour is cut at z = 0.0855`);
-    assert.ok(WRIST_ANAT.z > wristEdge + 0.01 && WRIST_ANAT.z < wristEdge + 0.025, `${side} forearm tube ends a short span behind the palm opening, joined by the wrist bridge`);
+    assert.equal(cutVerts, HAND_WRIST.segments, `${side} palm wrist opening is a single clean cut ring`);
+    // the forearm tube ends in a circular ring a short bridge span behind the
+    // palm opening, and the rigid wrist bridge flattens it into the palm cut
+    const ringCount = a.ringRadii.length - 1;
+    const lastRingRadius = a.ringRadii[ringCount - 1];
+    assert.ok(WRIST_ANAT.z - HAND_WRIST.z > 0.02 && WRIST_ANAT.z - HAND_WRIST.z < 0.04,
+      `${side} forearm tube ends a short bridge span behind the palm opening (${(WRIST_ANAT.z - HAND_WRIST.z).toFixed(3)} m)`);
+    assert.ok(WRIST_ANAT.x === 0 && Math.abs(WRIST_ANAT.y - HAND_WRIST.centerY) < 1e-9, `${side} wrist axis is centred on the palm cut`);
+    assert.ok(lastRingRadius > 0.030 && lastRingRadius < 0.038,
+      `${side} forearm wrist ring is round and wrist-sized (${lastRingRadius.toFixed(4)} m radius)`);
+    assert.ok(HAND_WRIST.halfWidth > lastRingRadius && HAND_WRIST.halfHeight < lastRingRadius,
+      `${side} the wrist bridge turns the round forearm into the flat palm`);
+    assert.ok(Math.abs(palm.geometry.boundingBox.max.z - HAND_WRIST.z) < 1e-6, `${side} palm ends at its wrist cut`);
 
-    // ---- two long fingers hinged at the knuckles, one on each side of the palm ----
+    // ---- two chunky tapered fingers hinged at the knuckles ----
     for (let i = 0; i < 2; i++) {
       const pivot = rig.getObjectByName(`finger-pivot-${side}-${i}`);
       const finger = rig.getObjectByName(`finger-${side}-${i}`);
@@ -523,24 +548,34 @@ test('each hand is a sculpted fur hand: shared arm material and UVs, two fingers
       const fsize = fb.getSize(new Vector3());
       assert.ok(pivot.position.z < -0.035, `${side} finger ${i} pivots at the knuckle line`);
       if (i === 0) {
-        assert.ok(pivot.position.x * medial < -0.015, `${side} finger 0 is the lateral finger`);
+        assert.ok(pivot.position.x * medial < -0.012, `${side} finger 0 is the lateral finger`);
       } else {
-        assert.ok(pivot.position.x * medial > 0.015, `${side} finger 1 is the medial (thumb-side) finger`);
+        assert.ok(pivot.position.x * medial > 0.012, `${side} finger 1 is the medial (thumb-side) finger`);
       }
-      assert.ok(fb.min.z < -0.10, `${side} finger ${i} reaches well past the palm (${(-fb.min.z).toFixed(3)} m from the knuckle)`);
-      assert.ok(fsize.x > 0.045 && fsize.x < 0.062, `${side} finger ${i} has finger thickness (${fsize.x.toFixed(3)} m)`);
-      assert.ok(fsize.y > 0.06 && fsize.y < 0.09, `${side} finger ${i} has organic thickness (${fsize.y.toFixed(3)} m)`);
-      assert.ok(finger.geometry.index.count / 3 > 280, `${side} finger ${i} is a smooth sculpted digit (${finger.geometry.index.count / 3} triangles)`);
+      assert.ok(fb.min.z < -0.08, `${side} finger ${i} reaches well past the palm (${(-fb.min.z).toFixed(3)} m from the knuckle)`);
+      assert.ok(fsize.x > 0.028 && fsize.x < 0.042, `${side} finger ${i} is slim across the palm (${fsize.x.toFixed(3)} m)`);
+      assert.ok(fsize.y > 0.055 && fsize.y < 0.075, `${side} finger ${i} droops in a rounded arc (${fsize.y.toFixed(3)} m)`);
+      assert.ok(finger.geometry.index.count / 3 > 600, `${side} finger ${i} is a smooth swept digit (${finger.geometry.index.count / 3} triangles)`);
+      // the root is wide where it leaves the palm front, so the fingers fill
+      // the hand's front edge together instead of being thin tubes
+      const piece = i === 0 ? HAND_PIECES.pinkie : HAND_PIECES.index;
+      let rootWidth = 0;
+      for (let v = 0; v < piece.positions.length; v += 3) {
+        const cz = piece.positions[v + 2] + piece.pivot[2];
+        if (cz > -0.054 && cz < -0.046) rootWidth = Math.max(rootWidth, Math.abs(piece.positions[v]) * 2);
+      }
+      assert.ok(rootWidth > 0.028, `${side} finger ${i} grows out of the palm with a wide root (${rootWidth.toFixed(3)} m)`);
     }
 
-    // ---- one big thumb on the medial side, curving toward the palm ----
-    assert.ok(thumbPivot.position.x * medial > 0.035, `${side} thumb starts on the medial side`);
+    // ---- one chunky thumb on the medial side, curving forward from the heel ----
+    assert.ok(thumbPivot.position.x * medial > 0.025, `${side} thumb starts on the medial side`);
     assert.ok(thumbPivot.position.z > -0.01 && thumbPivot.position.z < 0.03, `${side} thumb base sits beside the heel of the palm`);
     const tb = thumb.geometry.boundingBox;
     const tsize = tb.getSize(new Vector3());
-    assert.ok(tsize.x > 0.085, `${side} thumb is a full, wide thumb (${tsize.x.toFixed(3)} m)`);
-    assert.ok(tb.min.z < -0.085, `${side} thumb curves forward past the palm edge`);
-    assert.ok(thumb.geometry.index.count / 3 > 350, `${side} thumb is a smooth sculpted thumb (${thumb.geometry.index.count / 3} triangles)`);
+    assert.ok(tsize.x > 0.060 && tsize.x < 0.085, `${side} thumb is a full, chunky thumb (${tsize.x.toFixed(3)} m)`);
+    assert.ok(tb.min.z < -0.060, `${side} thumb curves forward to the palm front`);
+    assert.ok(tsize.y > 0.035 && tsize.y < 0.060, `${side} thumb has a solid thickness (${tsize.y.toFixed(3)} m)`);
+    assert.ok(thumb.geometry.index.count / 3 > 900, `${side} thumb is a smooth sculpted thumb (${thumb.geometry.index.count / 3} triangles)`);
   }
   // left and right hands are mirror copies of the same sculpted hand
   const lp = m.arms.left.rig.getObjectByName('palm-left').geometry.boundingBox;
@@ -568,24 +603,15 @@ test('pushing off the floor: the fingertips are the contact surface, not the pal
     const armY = worldMinY(arm);
     const wristY = worldMinY(a.wristMesh);
     // the whole limb is one continuous skin: forearm, wrist bridge, palm, digits
-    const ringCount = a.ringRadii.length - 1;
-    const ringBox = palm.geometry.boundingBox;
-    const ringLocal = palm.worldToLocal(V(
-      a.ringCenters[(ringCount - 1) * 3],
-      a.ringCenters[(ringCount - 1) * 3 + 1],
-      a.ringCenters[(ringCount - 1) * 3 + 2],
-    ));
-    assert.ok(ringLocal.z > ringBox.max.z - 1e-4, `${side} forearm ring sits just behind the palm opening`);
     assert.ok(wristY.min > fingerY[0].min + 0.002, `${side} wrist bridge stays above the fingertips (${wristY.min.toFixed(4)} m)`);
     // fingertips touch the floor: 0..2 mm above y = 0 at handPos.y = 0.05
     for (let i = 0; i < 2; i++) {
       assert.ok(fingerY[i].min > -5e-4 && fingerY[i].min < 0.002, `${side} finger ${i} tip touches the floor (y=${fingerY[i].min.toFixed(4)} m)`);
     }
     // everything else stays clearly above the fingertips
-    assert.ok(palmY.min > fingerY[0].min + 0.002, `${side} palm stays above the fingertips (palm ${palmY.min.toFixed(4)} vs finger ${fingerY[0].min.toFixed(4)})`);
-    assert.ok(palmY.min > fingerY[1].min + 0.002, `${side} palm stays above both fingertips`);
-    assert.ok(thumbY.min > fingerY[0].min && thumbY.min > 0, `${side} thumb stays above the floor behind the fingertips (${thumbY.min.toFixed(4)} m)`);
-    assert.ok(armY.min > fingerY[0].min + 0.002, `${side} forearm tube never reaches the floor (${armY.min.toFixed(4)} m)`);
+    assert.ok(palmY.min > Math.max(fingerY[0].min, fingerY[1].min) + 0.002, `${side} palm stays above the fingertips (palm ${palmY.min.toFixed(4)} vs finger ${fingerY[0].min.toFixed(4)})`);
+    assert.ok(thumbY.min > Math.max(fingerY[0].min, fingerY[1].min) + 0.002 && thumbY.min > 0, `${side} thumb stays above the floor behind the fingertips (${thumbY.min.toFixed(4)} m)`);
+    assert.ok(armY.min > Math.max(fingerY[0].min, fingerY[1].min) + 0.002, `${side} forearm tube never reaches the floor (${armY.min.toFixed(4)} m)`);
     // the fingertips are the lowest points of the whole arm + wrist + hand
     const lowestNonFinger = Math.min(palmY.min, thumbY.min, armY.min, wristY.min);
     assert.ok(Math.min(...fingerY.map((v) => v.min)) < lowestNonFinger - 0.002, `${side} fingers are the lowest part of the arm`);
@@ -594,7 +620,7 @@ test('pushing off the floor: the fingertips are the contact surface, not the pal
   }
 });
 
-test('wrist bridge folds like skin when the hand bends relative to the forearm', () => {
+test('rigid wrist keeps the seam welded while the forearm bends and twists with the palm', () => {
   const p = new GorillaPlayer(buildWorld());
   const m = new GorillaModel();
   const flat = flatPalmGrip();
@@ -605,41 +631,80 @@ test('wrist bridge folds like skin when the hand bends relative to the forearm',
   m.update(p);
   m.root.updateMatrixWorld(true);
   assertGlued(p, m);
-  const before = {
-    left: new Float32Array(m.arms.left.wristMesh.geometry.attributes.position.array),
-    right: new Float32Array(m.arms.right.wristMesh.geometry.attributes.position.array),
-  };
-  // pitch the hands by ~40 degrees at the wrist while keeping the hand
-  // positions (and therefore the forearm) fixed
-  const bend = new Quaternion().setFromAxisAngle(V(1, 0, 0), -0.7);
-  p.setTracking(V(0, 1.6, 0), new Quaternion(), leftPos, bend.clone().multiply(flat.left), rightPos, bend.clone().multiply(flat.right));
-  m.update(p);
-  m.root.updateMatrixWorld(true);
-  assertGlued(p, m);
+  const before = {};
   for (const side of SIDES) {
-    const geo = m.arms[side].wristMesh.geometry;
-    const pos = geo.attributes.position;
-    const cols = pos.count / 6;
-    let movedOuter = 0;
-    let movedMid = 0;
-    for (let k = 0; k < cols; k++) {
-      const i2 = (2 * cols + k) * 3;
-      const i5 = (5 * cols + k) * 3;
-      movedMid = Math.max(movedMid, Math.abs(pos.array[i2] - before[side][i2]), Math.abs(pos.array[i2 + 1] - before[side][i2 + 1]), Math.abs(pos.array[i2 + 2] - before[side][i2 + 2]));
-      movedOuter = Math.max(movedOuter, Math.hypot(pos.array[i5] - before[side][i5], pos.array[i5 + 1] - before[side][i5 + 1], pos.array[i5 + 2] - before[side][i5 + 2]));
+    before[side] = new Float32Array(m.arms[side].wristMesh.geometry.attributes.position.array);
+  }
+  // pitch the hands up/down, roll them, yaw them and combine the three while
+  // keeping the hand positions (and therefore the forearm) fixed
+  const poses = [
+    ['pitch down', new Quaternion().setFromAxisAngle(V(1, 0, 0), -0.7)],
+    ['pitch up', new Quaternion().setFromAxisAngle(V(1, 0, 0), 0.8)],
+    ['roll', new Quaternion().setFromAxisAngle(V(0, 0, 1), 1.0)],
+    ['yaw', new Quaternion().setFromAxisAngle(V(0, 1, 0), 0.9)],
+    ['combined', new Quaternion().setFromAxisAngle(V(0, 0, 1), 0.7)
+      .multiply(new Quaternion().setFromAxisAngle(V(1, 0, 0), -0.6))
+      .multiply(new Quaternion().setFromAxisAngle(V(0, 1, 0), 0.5))],
+  ];
+  for (const [name, rot] of poses) {
+    p.setTracking(V(0, 1.6, 0), new Quaternion(), leftPos, rot.clone().multiply(flat.left), rightPos, rot.clone().multiply(flat.right));
+    m.update(p);
+    m.root.updateMatrixWorld(true);
+    assertGlued(p, m);
+    for (const side of SIDES) {
+      const a = m.arms[side];
+      // the wrist bridge itself is rigid: its vertices never deform
+      const wpos = a.wristMesh.geometry.attributes.position.array;
+      let maxMove = 0;
+      for (let i = 0; i < wpos.length; i++) maxMove = Math.max(maxMove, Math.abs(wpos[i] - before[side][i]));
+      assert.ok(maxMove < 1e-9, `${side} wrist bridge geometry stays rigid (${name}: moved ${maxMove})`);
+      // the forearm's last ring turns with the hand: ring vertex 0 follows the
+      // hand's own x axis (mirrored per side) at the wrist radius, so rolling
+      // or yawing the palm rolls the end of the forearm with it
+      const ringCount = a.ringRadii.length - 1;
+      const armPos = a.geometry.attributes.position;
+      const armStride = (armPos.count - 1) / ringCount;
+      const lastBase = (ringCount - 1) * armStride;
+      const rigQ = a.rig.getWorldQuaternion(new Quaternion());
+      const handX = V(1, 0, 0).applyQuaternion(rigQ).multiplyScalar(side === 'left' ? 1 : -1);
+      const R = a.ringRadii[ringCount - 1];
+      const v0 = V().fromBufferAttribute(armPos, lastBase).sub(a.wrist);
+      assert.ok(v0.distanceTo(handX.multiplyScalar(R)) < 1e-4, `${side} forearm wrist ring rolls with the palm (${name})`);
+      const handZ = V(0, 0, 1).applyQuaternion(rigQ);
+      for (const j of [0, 9, 18, 27]) {
+        const vj = V().fromBufferAttribute(armPos, lastBase + j).sub(a.wrist);
+        assert.ok(Math.abs(vj.dot(handZ)) < 1e-4, `${side} forearm wrist ring stays in the hand's wrist plane (${name})`);
+      }
+      // palm twist is spread up the forearm as a gradual twist between rings
+      // (parallel transport) instead of a sudden flip at a single ring
+      const fu = a._frameU;
+      let maxStep = 0;
+      for (let i = 1; i < ringCount; i++) {
+        const prev = V(fu[(i - 1) * 3], fu[(i - 1) * 3 + 1], fu[(i - 1) * 3 + 2]);
+        const cur = V(fu[i * 3], fu[i * 3 + 1], fu[i * 3 + 2]);
+        maxStep = Math.max(maxStep, prev.angleTo(cur));
+      }
+      assert.ok(maxStep < 0.35, `${side} forearm frame turns gradually between rings (${name}: max ${maxStep.toFixed(3)} rad)`);
+      // the forearm itself bends smoothly between rings: no hairpin hook or
+      // crease bunched into the last few rings even at extreme wrist angles
+      const tangents = a._tangents;
+      let maxTurn = 0;
+      for (let i = 1; i < ringCount; i++) {
+        const prev = V(tangents[(i - 1) * 3], tangents[(i - 1) * 3 + 1], tangents[(i - 1) * 3 + 2]);
+        const cur = V(tangents[i * 3], tangents[i * 3 + 1], tangents[i * 3 + 2]);
+        maxTurn = Math.max(maxTurn, prev.angleTo(cur));
+      }
+      assert.ok(maxTurn < 0.5, `${side} forearm bends smoothly between rings (${name}: max ${maxTurn.toFixed(3)} rad)`);
+      // the forearm's last ring sits on the wrist ring of the rigid bridge
+      // and shares its normals, so the seam is welded in every pose
+      const armNrmForRing = a.geometry.attributes.normal;
+      const wristNrmLocal = a.wristMesh.geometry.attributes.normal;
+      const wristQ = a.wristMesh.getWorldQuaternion(new Quaternion());
+      for (let j = 0; j < armStride; j++) {
+        const an = V().fromBufferAttribute(armNrmForRing, lastBase + j);
+        const wn = V().fromBufferAttribute(wristNrmLocal, j).applyQuaternion(wristQ);
+        assert.ok(an.distanceTo(wn) < 1e-3, `${side} wrist seam normals stay welded (${name}, ${j})`);
+      }
     }
-    assert.ok(movedOuter > 0.01, `${side} bridge stretches and folds with the bending hand (${movedOuter.toFixed(4)} m)`);
-    assert.ok(movedMid > 0.005, `${side} middle rings of the bridge deform between the forearm and palm`);
-    // opposite sides of the wrist span stretch and compress relative to each other
-    let minSpan = Infinity;
-    let maxSpan = -Infinity;
-    for (let k = 0; k < cols; k++) {
-      const a = (k * 3);
-      const b = ((5 * cols + k) * 3);
-      const span = Math.hypot(pos.array[b] - pos.array[a], pos.array[b + 1] - pos.array[a + 1], pos.array[b + 2] - pos.array[a + 2]);
-      minSpan = Math.min(minSpan, span);
-      maxSpan = Math.max(maxSpan, span);
-    }
-    assert.ok(maxSpan - minSpan > 0.005, `${side} wrist skin spans compress on the crease side and stretch on the far side (${minSpan.toFixed(4)}..${maxSpan.toFixed(4)} m)`);
   }
 });
