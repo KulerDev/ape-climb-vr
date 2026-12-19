@@ -360,4 +360,4 @@ window.addEventListener('resize', () => {
 });
 
 // exposed for automated tests / debugging
-window.__game = { THREE, player, world, state, renderer, scene, camera, model, music, respawn, get session() { return session; } };
+window.__game = { THREE, player, world, state, renderer, scene, camera, model, music, hub, respawn, get session() { return session; } };

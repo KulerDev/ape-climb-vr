@@ -1,20 +1,21 @@
 // Cozy warm low-poly cave hub: a small, slightly elongated hollow with soft
 // hand-painted canvas textures. Walls, floor and ceiling share one painterly
 // family; that painted texture is this world's "wood", so the organic ledge,
-// PC shelf, crates, board panel/frame and PC stand all reuse floor/wall paint
-// instead of a separate plank texture. An uneven ~0.5 m high ledge (floor-paint
-// top, wall-paint rise) fills the asymmetric back bay and holds a big CHANGE
-// LOG board (flip pages by touching it in VR, clicking it, or with ←/→) and A4
-// flyers (Beta 0.0.1). Two irregular arches touching the floor open through
-// short dark tunnels into black fog (no exterior world). The classic beige
-// computer sits on a shelf growing out of the side wall; a floor lamp, bigger
+// desk, chair, crates, board panel/frame and computer all reuse floor/wall
+// paint instead of a separate plank texture. An uneven ~0.5 m high ledge
+// (floor-paint top, wall-paint rise) fills the asymmetric back bay and holds a
+// big CHANGE LOG board (flip pages by touching it in VR, clicking it, or with
+// ←/→) and A4 flyers (Beta 0.0.1). Two irregular arches touching the floor
+// open through short dark tunnels into black fog (no exterior world). A proper
+// floor-standing desk holds the classic beige computer (bigger, plain white
+// screen for now) with a wooden chair tucked in front; a floor lamp, bigger
 // framed crates with a candle, bunting under the low ceiling, a sky hole and
 // drifting warm dust complete the room. Soft warm lights (sky hole, bay,
-// floor lamp, candle, teal PC screen + magenta wash) are hand-tuned.
+// floor lamp, candle, teal PC light + magenta wash) are hand-tuned.
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, CatmullRomCurve3, Color, CylinderGeometry,
   DirectionalLight, DoubleSide, FogExp2, Group, HemisphereLight, Line, LineBasicMaterial, LinearFilter,
-  LinearMipmapLinearFilter, Mesh, MeshBasicMaterial, MeshLambertMaterial, NearestFilter, PlaneGeometry, PointLight,
+  LinearMipmapLinearFilter, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, NearestFilter, PlaneGeometry, PointLight,
   Points, PointsMaterial, Quaternion, Raycaster, RepeatWrapping, SRGBColorSpace, TubeGeometry, Vector2, Vector3,
 } from 'three';
 import { Box as CollisionBox, World } from './physics.js';
@@ -61,24 +62,89 @@ const PLAT_PTS = [
   [-1.44, 2.6], [-1.26, 2.04], [-0.62, 1.86], [0.06, 1.93], [0.76, 1.84], [1.26, 2.06], [1.44, 2.56],
   [1.3, 3.02], [0.86, 3.24], [0.1, 3.13], [-0.64, 3.34], [-1.28, 3.06],
 ];
-// three boxes approximating the irregular ledge top (all at PLAT_Y)
-const PLAT_BOXES = [
-  { x: 0, z: 2.52, w: 2.84, d: 0.92 },       // middle band
-  { x: 0, z: 2.08, w: 2.38, d: 0.36 },       // front bulge
-  { x: -0.03, z: 3.07, w: 2.7, d: 0.48 },    // back band under the board
-];
+// many z-slices whose x-intervals are measured from the visual ledge
+// polygon (even-odd pairing, so the wavy front dent stays open air), so the
+// collider follows the painted top and its rise to within ~2 cm
+const PLAT_BOXES = (() => {
+  const zs = PLAT_PTS.map((p) => p[1]);
+  const zMin = Math.min(...zs), zMax = Math.max(...zs);
+  // adaptive z-slices: denser where the footprint edge runs steeply in x, so
+  // each step's straight x-extent stays within ~1 cm of the painted ledge
+  const zCuts = [Math.min(...zs), Math.max(...zs)];
+  for (const v of [...zs].sort((a, b) => a - b)) {
+    for (let k = 0; k + 1 < zCuts.length; k++) {
+      if (v > zCuts[k] + 1e-6 && v < zCuts[k + 1] - 1e-6) { zCuts.splice(k + 1, 0, v); break; }
+    }
+  }
+  const boxes = [], TOL = 0.01;
+  for (let q = 0; q + 1 < PLAT_PTS.length; q++) {
+    const [x0, z0] = PLAT_PTS[q], [x1, z1] = PLAT_PTS[(q + 1) % PLAT_PTS.length];
+    if (Math.abs(z1 - z0) < 1e-9) continue;
+    const za = Math.min(z0, z1), zb = Math.max(z0, z1);
+    // make sure both edge ends are cut points, then emit sub-slices per slope
+    for (const v of [za, zb]) {
+      let found = false;
+      for (const c of zCuts) if (Math.abs(c - v) < 1e-6) { found = true; break; }
+      if (!found) zCuts.push(v);
+    }
+  }
+  zCuts.sort((a, b) => a - b);
+  const cuts = [zCuts[0]];
+  for (const v of zCuts) if (v - cuts[cuts.length - 1] > 1e-6) cuts.push(v);
+  // for every elementary z-interval find the steepest polygon edge crossing it
+  const slices = [];
+  for (let k = 0; k + 1 < cuts.length; k++) {
+    const a0 = cuts[k], a1 = cuts[k + 1], am = (a0 + a1) / 2;
+    let slope = 0;
+    for (let q = 0; q < PLAT_PTS.length; q++) {
+      const [x0, z0] = PLAT_PTS[q], [x1, z1] = PLAT_PTS[(q + 1) % PLAT_PTS.length];
+      if (Math.abs(z1 - z0) < 1e-9) continue;
+      if (am > Math.min(z0, z1) && am < Math.max(z0, z1)) slope = Math.max(slope, Math.abs((x1 - x0) / (z1 - z0)));
+    }
+    const n = Math.max(1, Math.ceil((slope * (a1 - a0)) / (2 * TOL)));
+    for (let t = 0; t < n; t++) slices.push([a0 + (a1 - a0) * (t / n), a0 + (a1 - a0) * ((t + 1) / n)]);
+  }
+  for (const [za, zb] of slices) {
+    const zm = (za + zb) / 2, xs = [];
+    for (let i = 0; i < PLAT_PTS.length; i++) {
+      const [x0, z0] = PLAT_PTS[i], [x1, z1] = PLAT_PTS[(i + 1) % PLAT_PTS.length];
+      if ((z0 <= zm && zm < z1) || (z1 <= zm && zm < z0)) {
+        xs.push(x0 + (x1 - x0) * (zm - z0) / (z1 - z0));
+      }
+    }
+    xs.sort((a, b) => a - b);
+    for (let q = 0; q + 1 < xs.length; q += 2) {
+      const xMin = xs[q], xMax = xs[q + 1];
+      if (xMax - xMin < 1e-4) continue;
+      boxes.push({ x: (xMin + xMax) / 2, z: zm, w: xMax - xMin, d: zb - za + 0.004 });
+    }
+  }
+  return boxes;
+})();
 const HOLE = { x: 0.2, z: -0.45, r: 0.29, y: 2.3 };
 // big board on a wooden backing panel hung on the bay wall
 const BOARD = { y: 1.62, z: 3.12, w: 1.4, h: 0.7, canvasW: 200, canvasH: 100 };
 const BACKING = { w: 2.08, h: 0.98 };
-// old computer on a wooden shelf growing out of the +X front wall
-const COMPUTER_COL = 5.1;
+// proper floor-standing desk against the flat +X wall; the computer is much
+// bigger and now shows a plain white screen, with a chair tucked in front
+const COMPUTER_COL = 9;
 const COMPUTER_ANGLE = COMPUTER_COL * DA;
-const PC_SCALE = 1.3;
-const SHELF = { off: 0.3, y: 0.36, thick: 0.14, pts: [
-  [-0.76, -0.55], [-0.88, 0.02], [-0.74, 0.44], [-0.3, 0.56], [0.24, 0.5],
-  [0.7, 0.54], [0.9, 0.16], [0.82, -0.42], [0.34, -0.6], [-0.3, -0.58],
-] };
+const DESK = {
+  x: 1.58, z: -0.55, yaw: -Math.PI / 2,
+  w: 1.35, d: 0.68, top: 0.76, thick: 0.09, leg: 0.09, legInset: 0.10,
+};
+const PC = {
+  caseW: 0.92, caseH: 0.14, caseD: 0.44, caseZ: -0.08,
+  monW: 0.86, monH: 0.62, monD: 0.50, monZ: -0.06,
+  screenW: 0.70, screenH: 0.44,
+  keyW: 0.62, keyH: 0.04, keyD: 0.18, keyZ: 0.25,
+  mouseX: 0.50, mouseZ: 0.26,
+};
+const CHAIR = {
+  x: 0.96, z: -0.55, yaw: Math.PI / 2,
+  seatW: 0.52, seatD: 0.48, seatT: 0.07, seatY: 0.46,
+  backW: 0.52, backT: 0.07, backH: 0.56, leg: 0.06, legInset: 0.06,
+};
 // floor lamp and crate corner on the other side
 const LAMP_ANGLE = 23.2 * DA, LAMP_OFF = 0.56;
 const STACK = { angle: 26.6 * DA, off: 0.72, rot: 0.16, x: 0.03, z: 0.02, m: [0.07, 0.62, -0.04], small: [-0.52, 0.16] };
@@ -87,6 +153,11 @@ const dir = (a, out = new Vector3()) => out.set(Math.sin(a), 0, -Math.cos(a));
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 const rotXZ = (lx, lz, th) => [lx * Math.cos(th) + lz * Math.sin(th), -lx * Math.sin(th) + lz * Math.cos(th)];
+// local (x, y, z) of a yaw-rotated prop -> room world position
+const localWorld = (bx, bz, yaw, lx, ly, lz, out = new Vector3()) => {
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  return out.set(bx + lx * c + lz * s, ly, bz - lx * s + lz * c);
+};
 
 // ---------- room shape ----------
 function wallTop(i) {
@@ -115,78 +186,335 @@ function wallPoint(i, y, jitter = 0, out = new Vector3()) {
   }
   return out.set(x, y, z);
 }
-// collision footprint of wall vertex i, pushed outward from the room interior
-function collisionXZ(i, pad) {
-  if (inBay(i)) {
-    const [x, z] = BAY[i];
-    const dx = x, dz = z - 2.45, l = Math.hypot(dx, dz) || 1;
-    return [x + (dx / l) * pad, z + (dz / l) * pad];
-  }
-  const a = i * DA, r = roundR(a, 1.0) + pad;
-  return [Math.sin(a) * r, -Math.cos(a) * r];
-}
-
 // ---------- collision world ----------
 export function buildHubWorld() {
   const world = new World();
-  // floor extends under the hollow and the bay; outside the walls there is
-  // nothing, so leaving through an arch mouth drops you into the fog
-  world.add(new CollisionBox(new Vector3(0, -0.5, 0.38), new Vector3(5.7, 1, 6.7), new Quaternion(), { name: 'floor' }));
-  // raised cave ledge (climb it with your hands: top at 0.5 m); three boxes
-  // approximate the organic footprint
+  // floor: one flat sector per wall column, following the visible painted
+  // floor edge. The short tunnel sleeves get their own tight floor boxes
+  // below, so there is no invisible apron beyond them: stepping out into the
+  // fog drops you.
+  const up = new Vector3(0, 1, 0), q = new Quaternion();
+  for (let i = 0; i < N; i++) {
+    const a = i * DA;
+    // bay columns reach out to the recessed bay wall like the visible floor
+    const reach = (inBay(i) ? Math.hypot(BAY[i][0], BAY[i][1]) : roundR(a, 0)) + 0.16;
+    const w = 2 * reach * Math.sin(Math.PI / N) * 1.04;
+    q.setFromAxisAngle(up, Math.PI - a);
+    world.add(new CollisionBox(dir(a).multiplyScalar(reach / 2).setY(-0.5), new Vector3(w, 1, reach), q, { name: 'floor' }));
+  }
+  // raised cave ledge (climb it with your hands: top at 0.5 m); narrow
+  // z-slices measured from the organic footprint
   for (const p of PLAT_BOXES) {
     world.add(new CollisionBox(new Vector3(p.x, PLAT_Y / 2, p.z), new Vector3(p.w, PLAT_Y, p.d), new Quaternion(), { name: 'platform' }));
   }
-  // wall ring: one box along each polygon edge, skipping the arch patches
-  const q = new Quaternion(), up = new Vector3(0, 1, 0);
+  // exact lat vertices of every wall column/row, shared by the wall and arch
+  // colliders below (same curved bulge, lean and jitter as the painted mesh)
+  const rowCache = new Map();
+  const columnRows = (i) => {
+    let rows = rowCache.get(i);
+    if (!rows) {
+      const H = wallTop(i);
+      rows = [];
+      for (let j = 0; j <= M; j++) {
+        const t = j / M;
+        const y = H * t + (j > 0 && j < M ? (hash(i * 13 + j * 7) - 0.5) * 0.06 : 0);
+        const jitter = j > 0 && j < M ? hash(i * 17 + j * 31) - 0.5 : 0;
+        rows.push({ y, p: wallPoint(i, y, jitter) });
+      }
+      rowCache.set(i, rows);
+    }
+    return rows;
+  };
+  // thin backing thicknesses: deep boxes at concave corners (bay mouth, arch
+  // flanks) would poke through the adjacent visible surface into air
+  const ARCH_TH = 0.10;
+  // wall ring: sloped boxes built from the exact lat vertices of each visible
+  // painted wall quad (column face × row). Twisted or wide quads are split
+  // bilinearly so every box stays flush with the curved, leaning, jittered
+  // wall (a few mm recessed, never poking into cave air). Arch patches are
+  // covered by the slabs below.
   for (let i = 0; i < N; i++) {
     if (EXIT_FACES.has(i)) continue;
-    const [x0, z0] = collisionXZ(i, 0.25);
-    const [x1, z1] = collisionXZ((i + 1) % N, 0.25);
-    const dx = x1 - x0, dz = z1 - z0, len = Math.hypot(dx, dz);
-    q.setFromAxisAngle(up, Math.atan2(-dz, dx));
-    world.add(new CollisionBox(new Vector3((x0 + x1) / 2, 1.6, (z0 + z1) / 2), new Vector3(len + 0.16, 3.2, 0.55), q, { name: 'trunk' }));
-  }
-  // arched mouths: two side jambs and a lintel each close the collision around
-  // the irregular arch (clear width ~2*OPEN_HW, top at ARCH_TOP)
-  for (const ce of EXIT_COLS) {
-    const info = exitFrame(ce);
-    const qy = new Quaternion().setFromAxisAngle(up, -info.aC);
-    for (const side of [-1, 1]) {
-      const lat = OPEN_HW + 0.28;
-      const cx = info.n.x * (info.rW + 0.08) + info.t.x * lat * side;
-      const cz = info.n.z * (info.rW + 0.08) + info.t.z * lat * side;
-      world.add(new CollisionBox(new Vector3(cx, 1.6, cz), new Vector3(0.38, 3.2, 0.6), qy, { name: 'mouth-jamb' }));
+    const i1 = (i + 1) % N;
+    const rowsA = columnRows(i), rowsB = columnRows(i1);
+    // the two short shoulder faces beside the bay recess keep a thin backing
+    // so even their rear corners cannot poke into the open bay air
+    const TH = (i === 14 || i === 21) ? 0.022 : 0.12;
+    for (let j = 0; j < M; j++) {
+      const A = rowsA[j].p, B = rowsB[j].p, C = rowsB[j + 1].p, D = rowsA[j + 1].p;
+      const cornerAt = (u, v, out = new Vector3()) => {
+        // bilinear over the visual quad A(col i,row j) B(col i+1,row j)
+        // D(col i,row j+1) C(col i+1,row j+1)
+        out.set(0, 0, 0)
+          .addScaledVector(A, (1 - u) * (1 - v)).addScaledVector(B, u * (1 - v))
+          .addScaledVector(D, (1 - u) * v).addScaledVector(C, u * v);
+        return out;
+      };
+      const emit = (u0, u1, v0, v1, depth) => {
+        const LA = cornerAt(u0, v0), RA = cornerAt(u1, v0), LB = cornerAt(u0, v1), RB = cornerAt(u1, v1);
+        const O = LA.clone().add(RA).add(RB).add(LB).multiplyScalar(0.25);
+        const mA = LA.clone().lerp(RA, 0.5), mB = LB.clone().lerp(RB, 0.5);
+        // wall column edges run CCW around the cave (interior on their left,
+        // including the bay shoulders), so the reversed edge crossed with up
+        // gives the outward normal: thickness always sits behind the paint
+        const Y = mB.sub(mA), H = Y.length();
+        if (H < 1e-5) return;
+        Y.divideScalar(H);
+        const X = LA.clone().sub(RA);
+        X.addScaledVector(Y, -X.dot(Y));
+        if (X.lengthSq() < 1e-8) return;
+        X.normalize();
+        const Z = new Vector3().crossVectors(X, Y);
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, zMin = Infinity, zMax = -Infinity;
+        for (const p of [LA, RA, LB, RB]) {
+          const dx = p.x - O.x, dy = p.y - O.y, dz = p.z - O.z;
+          const px = dx * X.x + dy * X.y + dz * X.z, py = dx * Y.x + dy * Y.y + dz * Y.z;
+          const pz = dx * Z.x + dy * Z.y + dz * Z.z;
+          if (px < x0) x0 = px; if (px > x1) x1 = px;
+          if (py < y0) y0 = py; if (py > y1) y1 = py;
+          if (pz < zMin) zMin = pz; if (pz > zMax) zMax = pz;
+        }
+        const twist = zMax - zMin;
+        const width = Math.max(LA.distanceTo(RA), LB.distanceTo(RB));
+        const height = Math.max(LA.distanceTo(LB), RA.distanceTo(RB));
+        if (depth < 3 && (twist > 0.018 || width > 1.5 || height > 1.2)) {
+          const um = (u0 + u1) / 2, vm = (v0 + v1) / 2;
+          const su = twist > 0.018 || width > 1.5, sv = twist > 0.018 || height > 1.2;
+          if (su && sv) {
+            emit(u0, um, v0, vm, depth + 1); emit(um, u1, v0, vm, depth + 1);
+            emit(u0, um, vm, v1, depth + 1); emit(um, u1, vm, v1, depth + 1);
+          } else if (su) {
+            emit(u0, um, v0, v1, depth + 1); emit(um, u1, v0, v1, depth + 1);
+          } else {
+            emit(u0, u1, v0, vm, depth + 1); emit(u0, u1, vm, v1, depth + 1);
+          }
+          return;
+        }
+        // front face behind the whole visual patch, thickness outward into rock
+        const front = zMax + 0.004;
+        const center = O.clone().addScaledVector(X, (x0 + x1) / 2).addScaledVector(Y, (y0 + y1) / 2)
+          .addScaledVector(Z, front + TH / 2);
+        const qw = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(X, Y, Z));
+        world.add(new CollisionBox(center, new Vector3(x1 - x0 + 0.004, y1 - y0 + 0.004, TH), qw, { name: 'trunk', face: i, row: j }));
+      };
+      emit(0, 1, 0, 1, 0);
     }
-    const lx = info.n.x * (info.rW + 0.05), lz = info.n.z * (info.rW + 0.05);
-    const lintelH = 3.3 - (ARCH_TOP - 0.02);
-    world.add(new CollisionBox(
-      new Vector3(lx, ARCH_TOP - 0.02 + lintelH / 2, lz),
-      new Vector3(2 * (OPEN_HW + 0.28) + 0.38, lintelH, 0.58), qy, { name: 'mouth-lintel' }));
   }
-  // computer shelf growing out of the wall + the computer standing on it
-  const aPC = COMPUTER_ANGLE, qPC = new Quaternion().setFromAxisAngle(up, -aPC);
-  const rPC = roundR(aPC, 0.55) - SHELF.off;
-  const pSh = dir(aPC).multiplyScalar(rPC);
+  // arched mouths: the visible opening geometry is a fan swept between the
+  // uneven arch rim (archLocal) and the neighbouring wall columns. Collision
+  // mirrors that fan: slabs whose bottom edge runs along a rim segment (so
+  // nothing pokes into the walk-through), stacked up the wall to the rim, plus
+  // vertical flank stacks beside the feet out to the patch edge columns.
+  const addWallSlab = (q0, q1, q2, q3, exitId) => {
+    // q0 -> q1 is the lower edge; it lies exactly on the slab's bottom face,
+    // so an arch-rim slab never dips below the visible rim curve
+    const O = q0.clone().add(q1).add(q2).add(q3).multiplyScalar(0.25);
+    const X = q1.clone().sub(q0);
+    const W = q3.clone().sub(q0).add(q2.clone().sub(q1));
+    if (X.lengthSq() < 1e-8 || W.lengthSq() < 1e-8) return;
+    X.normalize(); W.normalize();
+    const Zr = new Vector3().crossVectors(X, W);
+    if (Zr.lengthSq() < 0.08) return;
+    const Z = Zr.normalize();
+    if (Z.x * O.x + Z.z * O.z < 0) Z.negate(); // thickness goes away from the room
+    const Y = new Vector3().crossVectors(Z, X).normalize();
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, yA = 0, zMax = -Infinity;
+    for (let k = 0; k < 4; k++) {
+      const p = k === 0 ? q0 : k === 1 ? q1 : k === 2 ? q2 : q3;
+      const dx = p.x - O.x, dy = p.y - O.y, dz = p.z - O.z;
+      const px = dx * X.x + dy * X.y + dz * X.z, py = dx * Y.x + dy * Y.y + dz * Y.z;
+      const pz = dx * Z.x + dy * Z.y + dz * Z.z;
+      if (px < x0) x0 = px; if (px > x1) x1 = px;
+      if (py < y0) y0 = py; if (py > y1) y1 = py;
+      if (pz > zMax) zMax = pz;
+      if (k === 0) yA = py;
+    }
+    // grow only away from the lower edge q0->q1, never below it
+    const grow = y1 - yA > yA - y0 ? 0.006 : -0.006;
+    // front face sits a few mm behind every corner of the visual quad
+    const front = zMax + 0.004;
+    const ctr = O.clone().addScaledVector(X, (x0 + x1) / 2).addScaledVector(Y, (y0 + y1) / 2 + grow)
+      .addScaledVector(Z, front + ARCH_TH / 2);
+    const qs = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(X, Y, Z));
+    world.add(new CollisionBox(ctr, new Vector3(x1 - x0 + 0.006, y1 - y0 + 0.006, ARCH_TH), qs, { name: 'arch', exit: exitId }));
+  };
+  // generic thin slab on a visual quad: Zdir points into the solid, so the
+  // front face sits just behind the visible surface and the thickness hides
+  // inside rock/ground instead of poking into walkable air
+  const addDirectedSlab = (q0, q1, q2, q3, Zdir, TH, name, recess = 0.003) => {
+    const O = q0.clone().add(q1).add(q2).add(q3).multiplyScalar(0.25);
+    const X = q1.clone().sub(q0);
+    if (X.lengthSq() < 1e-10) return;
+    X.normalize();
+    const Z = Zdir.clone();
+    Z.addScaledVector(X, -Z.dot(X));
+    if (Z.lengthSq() < 1e-8) return;
+    Z.normalize();
+    const Y = new Vector3().crossVectors(Z, X).normalize();
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, zMax = -Infinity;
+    for (const p of [q0, q1, q2, q3]) {
+      const dx = p.x - O.x, dy = p.y - O.y, dz = p.z - O.z;
+      const px = dx * X.x + dy * X.y + dz * X.z, py = dx * Y.x + dy * Y.y + dz * Y.z;
+      const pz = dx * Z.x + dy * Z.y + dz * Z.z;
+      if (px < x0) x0 = px; if (px > x1) x1 = px;
+      if (py < y0) y0 = py; if (py > y1) y1 = py;
+      if (pz > zMax) zMax = pz;
+    }
+    const ctr = O.clone().addScaledVector(X, (x0 + x1) / 2).addScaledVector(Y, (y0 + y1) / 2)
+      .addScaledVector(Z, zMax + recess + TH / 2);
+    const qs = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(X, Y, Z));
+    world.add(new CollisionBox(ctr, new Vector3(x1 - x0 + 0.006, y1 - y0 + 0.006, TH), qs, { name }));
+  };
+  // arched mouths: collision mirrors the visible opening patch exactly. The
+  // mesh (makeOpeningGeometry) is a polar fan around (0, ARCH_CY) in wall
+  // coordinates (u along the tangent, v = height) between the irregular arch
+  // rim and the real outer rim polygon of the neighbouring wall columns. The
+  // same angle samples and ray hits build thin slabs between matching inner
+  // and outer points, so colliders hug the painted arch patch, follow its
+  // uneven feet/top, and never cross into the walk-through opening.
+  for (const ce of EXIT_COLS) {
+    const info = exitFrame(ce), t = info.t;
+    const cols = Array.from({ length: 6 }, (_, k) => (((ce - 2 + k) % N) + N) % N);
+    const outer = [];
+    const addOuter = (p) => outer.push({ u: p.x * t.x + p.z * t.z, v: p.y, p: p.clone() });
+    for (let j = 0; j <= M; j++) addOuter(columnRows(cols[0])[j].p);
+    for (let k = 1; k <= 5; k++) addOuter(columnRows(cols[k])[M].p);
+    for (let j = M - 1; j >= 0; j--) addOuter(columnRows(cols[5])[j].p);
+    for (let k = 4; k >= 1; k--) addOuter(columnRows(cols[k])[0].p);
+    let area = 0;
+    for (let i = 0; i < outer.length; i++) {
+      const A = outer[i], B = outer[(i + 1) % outer.length];
+      area += A.u * B.v - B.u * A.v;
+    }
+    if (area < 0) outer.reverse();
+    const SEG = 34;
+    const inner = archLoop(SEG).map(([u, v]) => ({ u, v }));
+    const angOf = (p) => { const a = Math.atan2(p.v - ARCH_CY, p.u); return a < 0 ? a + TAU : a; };
+    for (const p of outer) p.a = angOf(p);
+    for (const p of inner) p.a = angOf(p);
+    const samples = [];
+    const addSample = (a, kind, obj) => {
+      let s = samples.find((e) => Math.abs(e.a - a) < 1e-6);
+      if (!s) { s = { a }; samples.push(s); }
+      s[kind] = obj;
+    };
+    for (const p of outer) addSample(p.a, 'o', p);
+    for (const p of inner) addSample(p.a, 'i', p);
+    samples.sort((x, y) => x.a - y.a);
+    const hit = (poly, a) => {
+      const dx = Math.cos(a), dy = Math.sin(a);
+      let best = null, bt = Infinity;
+      for (let i = 0; i < poly.length; i++) {
+        const A = poly[i], B = poly[(i + 1) % poly.length];
+        const ex = B.u - A.u, ey = B.v - A.v, fx = -A.u, fy = ARCH_CY - A.v;
+        const den = ex * dy - ey * dx;
+        if (Math.abs(den) < 1e-12) continue;
+        const s = (fx * dy - fy * dx) / den;
+        if (s < -1e-7 || s > 1 + 1e-7) continue;
+        const tt = (fx * ey - fy * ex) / den;
+        if (tt > 1e-7 && tt < bt) {
+          bt = tt;
+          const p = A.p && B.p ? A.p.clone().lerp(B.p, clamp(s, 0, 1)) : null;
+          best = { u: dx * tt, v: ARCH_CY + dy * tt, p };
+        }
+      }
+      return best;
+    };
+    for (let k = 0; k < samples.length; k++) {
+      const A = samples[k], B = samples[(k + 1) % samples.length];
+      const oA = A.o || hit(outer, A.a), oB = B.o || hit(outer, B.a);
+      const iA = A.i || hit(inner, A.a), iB = B.i || hit(inner, B.a);
+      if (!oA || !oB || !iA || !iB) continue;
+      const ia = iA.p3 || (iA.p3 = openingPoint(ce, iA.u, iA.v, 0));
+      const ib = iB.p3 || (iB.p3 = openingPoint(ce, iB.u, iB.v, 0));
+      const oa = oA.p || openingPoint(ce, oA.u, oA.v, 0);
+      const ob = oB.p || openingPoint(ce, oB.u, oB.v, 0);
+      // horizontal fan strips along the wall base are covered by the floor
+      if (ia.y < 0.02 && ib.y < 0.02 && oa.y < 0.02 && ob.y < 0.02) continue;
+      if (ia.distanceToSquared(ib) < 1e-8) continue;
+      // subdivide long radial runs so each slab hugs the curved wall
+      const rlen = Math.max(ia.distanceTo(oa), ib.distanceTo(ob));
+      const parts = Math.max(1, Math.ceil(rlen / 0.2));
+      let pa = ia, pb = ib;
+      for (let s = 1; s <= parts; s++) {
+        const tt = s / parts;
+        const qa = ia.clone().lerp(oa, tt), qb = ib.clone().lerp(ob, tt);
+        addWallSlab(pa, pb, qb, qa, ce);
+        pa = qa; pb = qb;
+      }
+    }
+    // receding tunnel sleeve (same loop as the visible makeTunnelGeometry):
+    // its floor and short collar walls are thin slabs following each sleeve
+    // quad, with thickness tucked into the ground/rock so the dark passage
+    // keeps its exact visible outline and nothing invisible blocks it
+    const sleeve = archLoop(SEG, 8);
+    for (let k = 0; k < sleeve.length; k++) {
+      const a2 = sleeve[k], b2 = sleeve[(k + 1) % sleeve.length];
+      const a0 = openingPoint(ce, a2[0], a2[1], 0), b0 = openingPoint(ce, b2[0], b2[1], 0);
+      const a1 = openingPoint(ce, a2[0], a2[1], OPEN_DEPTH), b1 = openingPoint(ce, b2[0], b2[1], OPEN_DEPTH);
+      if (a2[1] === 0 && b2[1] === 0) {
+        // floor strip: visible top at y=0, thickness below
+        addDirectedSlab(a0, b0, b1, a1, new Vector3(0, -1, 0), 0.10, 'tunnel-floor', 0.002);
+      } else {
+        // visual sleeve normal (b0-a0)×(b1-a0) faces the tunnel air; solid is opposite
+        const nVis = new Vector3().crossVectors(b0.clone().sub(a0), b1.clone().sub(a0));
+        if (nVis.lengthSq() < 1e-8) continue;
+        addDirectedSlab(a0, b0, b1, a1, nVis.negate(), 0.14, 'tunnel-wall');
+      }
+    }
+  }
+  // floor-standing desk, its computer, and the chair tucked in front. Each
+  // collider uses the exact same local dimensions as the visible meshes.
+  const qDesk = new Quaternion().setFromAxisAngle(up, DESK.yaw);
+  const qChair = new Quaternion().setFromAxisAngle(up, CHAIR.yaw);
+  const addDeskBox = (lx, ly, lz, w, h, d, name) => world.add(new CollisionBox(
+    localWorld(DESK.x, DESK.z, DESK.yaw, lx, ly, lz), new Vector3(w, h, d), qDesk, { name }));
+  const addChairBox = (lx, ly, lz, w, h, d, name) => world.add(new CollisionBox(
+    localWorld(CHAIR.x, CHAIR.z, CHAIR.yaw, lx, ly, lz), new Vector3(w, h, d), qChair, { name }));
   {
-    const [ox, oz] = rotXZ(0, 0.02, -aPC);
-    world.add(new CollisionBox(new Vector3(pSh.x + ox, 0.25, pSh.z + oz), new Vector3(1.56, 0.5, 1.16), qPC, { name: 'shelf' }));
-    const [cx, cz] = rotXZ(0.02, 0.18, -aPC);
-    world.add(new CollisionBox(new Vector3(pSh.x + cx, 0.5 + 0.56, pSh.z + cz), new Vector3(1.12, 1.12, 0.82), qPC, { name: 'computer' }));
+    const legH = DESK.top - DESK.thick;
+    addDeskBox(0, DESK.top - DESK.thick / 2, 0, DESK.w, DESK.thick, DESK.d, 'desk');
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      addDeskBox(sx * (DESK.w / 2 - DESK.legInset), legH / 2, sz * (DESK.d / 2 - DESK.legInset),
+        DESK.leg, legH, DESK.leg, 'desk-leg');
+    }
+    addDeskBox(0, DESK.top + PC.caseH / 2, PC.caseZ, PC.caseW, PC.caseH, PC.caseD, 'computer');
+    addDeskBox(0, DESK.top + PC.caseH + PC.monH / 2, PC.monZ, PC.monW, PC.monH, PC.monD, 'monitor');
+    addDeskBox(0, DESK.top + PC.keyH / 2, PC.keyZ, PC.keyW, PC.keyH, PC.keyD, 'keyboard');
+    addDeskBox(PC.mouseX, DESK.top + 0.015, PC.mouseZ, 0.07, 0.03, 0.11, 'mouse');
+    const cLegH = CHAIR.seatY - CHAIR.seatT / 2;
+    addChairBox(0, CHAIR.seatY, 0, CHAIR.seatW, CHAIR.seatT, CHAIR.seatD, 'chair');
+    addChairBox(0, CHAIR.seatY + CHAIR.seatT / 2 + 0.02, 0, CHAIR.seatW - 0.06, 0.04, CHAIR.seatD - 0.06, 'chair-cushion');
+    const backZ = -CHAIR.seatD / 2 + CHAIR.backT / 2;
+    addChairBox(0, CHAIR.seatY + CHAIR.backH / 2, backZ, CHAIR.backW, CHAIR.backH, CHAIR.backT, 'chair-back');
+    addChairBox(0, CHAIR.seatY + CHAIR.backH + 0.02, backZ, CHAIR.backW + 0.04, 0.05, CHAIR.backT + 0.04, 'chair-back-cap');
+    addChairBox(0, 0.17, CHAIR.seatD / 2 - CHAIR.legInset, CHAIR.seatW - 0.16, 0.05, 0.04, 'chair-stretcher');
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      addChairBox(sx * (CHAIR.seatW / 2 - CHAIR.legInset), cLegH / 2, sz * (CHAIR.seatD / 2 - CHAIR.legInset),
+        CHAIR.leg, cLegH, CHAIR.leg, 'chair-leg');
+    }
   }
-  // big crate stack with the candle (two boxes: the stack and the little crate)
-  const aS = STACK.angle, qS = new Quaternion().setFromAxisAngle(up, -aS), th = -aS + STACK.rot;
+  // crate stack with the candle: one tight box per visible crate, each
+  // matching the crate's own size (including its corner trim) and rotation
+  const aS = STACK.angle, th = -aS + STACK.rot;
   const pS = dir(aS).multiplyScalar(roundR(aS, 0) - STACK.off);
   {
+    const yawQ = (y) => new Quaternion().setFromAxisAngle(up, y);
     const [bx, bz] = rotXZ(STACK.x, STACK.z, th);
-    world.add(new CollisionBox(new Vector3(pS.x + bx, 0.55, pS.z + bz), new Vector3(0.88, 1.1, 0.84), new Quaternion().setFromAxisAngle(up, th), { name: 'crates' }));
+    world.add(new CollisionBox(new Vector3(pS.x + bx, 0.32, pS.z + bz), new Vector3(0.81, 0.67, 0.69), yawQ(th), { name: 'crate-big' }));
+    const [mx, mz] = rotXZ(STACK.x + STACK.m[0], STACK.z + STACK.m[2], th);
+    world.add(new CollisionBox(new Vector3(pS.x + mx, 0.87, pS.z + mz), new Vector3(0.57, 0.49, 0.51), yawQ(th + 0.32), { name: 'crate-mid' }));
     const [sx, sz] = rotXZ(STACK.small[0], STACK.small[1], th);
-    world.add(new CollisionBox(new Vector3(pS.x + sx, 0.17, pS.z + sz), new Vector3(0.46, 0.36, 0.46), new Quaternion().setFromAxisAngle(up, th + 0.35), { name: 'crate-small' }));
+    world.add(new CollisionBox(new Vector3(pS.x + sx, 0.17, pS.z + sz), new Vector3(0.39, 0.37, 0.37), yawQ(th + 0.35), { name: 'crate-small' }));
   }
-  // floor lamp beside the crates
+  // floor lamp beside the crates: base disc, thin pole and cream shade as
+  // three separate tight boxes following the visible parts (no full-height
+  // block around the skinny pole)
   const pL = dir(LAMP_ANGLE).multiplyScalar(roundR(LAMP_ANGLE, 0) - 0.46);
   q.setFromAxisAngle(up, -LAMP_ANGLE);
-  world.add(new CollisionBox(new Vector3(pL.x, 1.0, pL.z), new Vector3(0.42, 2.0, 0.42), q, { name: 'lamp' }));
+  world.add(new CollisionBox(new Vector3(pL.x, 0.03, pL.z), new Vector3(0.30, 0.06, 0.30), q, { name: 'lamp-base' }));
+  world.add(new CollisionBox(new Vector3(pL.x, 0.70, pL.z), new Vector3(0.05, 1.34, 0.05), q, { name: 'lamp-pole' }));
+  world.add(new CollisionBox(new Vector3(pL.x, 1.44, pL.z), new Vector3(0.40, 0.24, 0.40), q, { name: 'lamp-shade' }));
   return world;
 }
 
@@ -256,7 +584,7 @@ const rockFloorTex = () => paintTex(64, '#5c4231 #6a4a36 #78543d #866048 #946b50
 const rockRoofTex = () => paintTex(64, '#4c3829 #584232 #644a37 #6f533e #7b5c45 #88664e', 8.9, 4, 4);
 
 // The soft painted cave-wall / cave-floor textures ARE this world's wood: the
-// ledge, wall shelf, crates, board frame and computer stand all reuse them
+// ledge, desk, chair, crates, board frame and computer all reuse them
 // instead of a separate plank texture.
 function boxUV(w, h, d, s = 1) {
   const geo = new BoxGeometry(w, h, d);
@@ -290,28 +618,6 @@ function keysTex() {
   }
   g.fillStyle = '#a29b84'; g.fillRect(22, 14, 20, 4);
   return softCanvasTex(c);
-}
-function screenTex() {
-  return pixelTex(64, 48, (g) => {
-    g.fillStyle = '#031c19'; g.fillRect(0, 0, 64, 48);
-    g.fillStyle = '#0b3d36'; g.fillRect(0, 0, 64, 5);
-    g.fillStyle = '#8fffe0'; g.fillRect(3, 2, 16, 1); g.fillRect(3, 3, 7, 1);
-    const rows = [
-      [3, 8, 26, '#58d9c4'], [3, 11, 14, '#58d9c4'], [20, 11, 11, '#2f9d8f'],
-      [5, 15, 30, '#58d9c4'], [5, 19, 12, '#2f9d8f'], [20, 19, 19, '#58d9c4'],
-      [3, 23, 34, '#58d9c4'], [3, 27, 17, '#9dffb0'], [23, 27, 13, '#58d9c4'],
-      [3, 32, 8, '#2f9d8f'], [14, 32, 22, '#58d9c4'], [39, 32, 9, '#2f9d8f'],
-      [3, 36, 20, '#58d9c4'], [26, 36, 6, '#9dffb0'],
-    ];
-    for (const [x, y, w, col] of rows) {
-      g.fillStyle = col; g.fillRect(x, y, w, 1);
-      if (w > 8) { g.fillRect(x + 2, y + 1, w - 5, 1); g.fillRect(x + 4, y + 2, w - 9, 1); }
-    }
-    g.fillStyle = 'rgba(0,0,0,0.25)';
-    for (let y = 2; y < 48; y += 3) g.fillRect(0, y, 64, 1);
-    g.fillStyle = '#b8fff0'; g.fillRect(8, 42, 3, 3);
-    g.fillStyle = '#58d9c4'; g.fillRect(14, 43, 6, 1);
-  });
 }
 function noteTex() {
   return pixelTex(24, 32, (g) => {
@@ -423,13 +729,13 @@ const CHANGELOG = [
   {
     title: 'BETA 0.0.1 - NOW',
     lines: [
+      'DESK + CHAIR ON THE FLOOR',
+      'BIGGER PC, PLAIN WHITE SCREEN',
+      'ALL COLLIDERS MATCH THE MESHES',
+      'FLOOR ENDS AT ARCH TUNNELS',
+      'CRATES + LAMP TIGHTENED',
       'IRREGULAR ARCH EXITS',
-      'ARCHES NOW TOUCH FLOOR',
-      'LONGER HOLLOW, BIGGER BAY',
       'FLOOR/WALL TEX = WOOD',
-      'LEDGE + PC SHELF REBUILT',
-      'BIG BOARD + A4 FLYERS',
-      'BIG CRATES + MUSIC FIX',
     ],
   },
   {
@@ -713,7 +1019,7 @@ function makeTunnelGeometry(ce, seg = 34) {
 
 // organic slab: irregular polygon extruded from y=0 to y=thick. Group 0 is the
 // top cap (floor texture), group 1 the vertical rise/sides (wall texture), so
-// the ledge and shelf are literally made of the cave floor and walls.
+// the ledge is literally made of the cave floor and walls.
 function makeSlabGeometry(pts, thick, uvScale = 1.1) {
   const n = pts.length;
   let area = 0, cx = 0, cz = 0;
@@ -801,52 +1107,107 @@ function flyerTex(kind) {
   });
 }
 
-// ---------- the classic corner computer (bigger, sits on its wall shelf) ----------
-function buildComputer(woodTexture, screenMat, cursorMat, ledMat) {
+// ---------- proper floor-standing wooden desk with the bigger computer ----------
+function buildDesk(woodTopMat, woodSideMat, woodMidMat, screenMat, ledMat) {
   const g = new Group();
-  // the PC base is made of the same painted cave-floor "wood" as its shelf
-  const wood = new MeshLambertMaterial({ map: woodTexture, color: 0xead6b8 });
+  g.position.set(DESK.x, 0, DESK.z);
+  g.rotation.y = DESK.yaw;
+  const topY = DESK.top, legH = DESK.top - DESK.thick;
+
+  // tabletop: cave-floor paint on top, cave-wall paint on the edges
+  const topMats = [woodSideMat, woodSideMat, woodTopMat, woodMidMat, woodSideMat, woodSideMat];
+  const top = new Mesh(boxUV(DESK.w, DESK.thick, DESK.d, 1.0), topMats);
+  top.position.y = topY - DESK.thick / 2;
+  g.add(top);
+  const legGeo = boxUV(DESK.leg, legH, DESK.leg, 1.1);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    const leg = new Mesh(legGeo, woodSideMat);
+    leg.position.set(sx * (DESK.w / 2 - DESK.legInset), legH / 2, sz * (DESK.d / 2 - DESK.legInset));
+    g.add(leg);
+  }
+  const rail = new Mesh(boxUV(DESK.w - 0.28, 0.10, 0.06, 1.0), woodSideMat);
+  rail.position.set(0, topY - DESK.thick - 0.05, -DESK.d / 2 + 0.10);
+  g.add(rail);
+
   const beige = new MeshLambertMaterial({ map: beigeTex() });
   const dark = new MeshLambertMaterial({ color: 0x2a221c });
   const keys = new MeshLambertMaterial({ map: keysTex() });
 
-  const crate = new Mesh(boxUV(0.8, 0.46, 0.5, 1.0), wood);
-  crate.position.y = 0.23;
-  g.add(crate);
-
-  const monitor = new Mesh(boxUV(0.44, 0.34, 0.36, 0.6), beige);
-  monitor.position.set(0, 0.46 + 0.17, -0.02);
-  g.add(monitor);
-  const monitorBack = new Mesh(boxUV(0.3, 0.24, 0.08, 0.6), beige);
-  monitorBack.position.set(0, 0.63, -0.22);
-  g.add(monitorBack);
-
-  const screen = new Mesh(new PlaneGeometry(0.34, 0.25), screenMat);
-  screen.position.set(0, 0.64, 0.161);
-  g.add(screen);
-  const cursor = new Mesh(new PlaneGeometry(0.026, 0.02), cursorMat);
-  cursor.position.set(-0.058, 0.532, 0.163);
-  g.add(cursor);
-
-  const keyboard = new Mesh(boxUV(0.42, 0.032, 0.14, 0.5), keys);
-  keyboard.position.set(0, 0.478, 0.28);
-  g.add(keyboard);
-  const floppy = new Mesh(new BoxGeometry(0.085, 0.016, 0.085), new MeshLambertMaterial({ color: 0x35598a }));
-  floppy.position.set(0.25, 0.468, 0.16);
-  floppy.rotation.y = 0.3;
+  // chunky horizontal case sitting on the tabletop, CRT monitor on top of it
+  const caseMesh = new Mesh(boxUV(PC.caseW, PC.caseH, PC.caseD, 0.85), beige);
+  caseMesh.position.set(0, topY + PC.caseH / 2, PC.caseZ);
+  g.add(caseMesh);
+  const faceZ = PC.caseZ + PC.caseD / 2 + 0.001;
+  const slot = new Mesh(new PlaneGeometry(0.24, 0.022), dark);
+  slot.position.set(-0.25, topY + PC.caseH * 0.55, faceZ);
+  g.add(slot);
+  const floppy = new Mesh(new BoxGeometry(0.028, 0.085, 0.012), new MeshLambertMaterial({ color: 0x35598a }));
+  floppy.position.set(0.26, topY + PC.caseH * 0.52, faceZ + 0.004);
   g.add(floppy);
+
+  const monY = topY + PC.caseH + PC.monH / 2;
+  const monitor = new Mesh(boxUV(PC.monW, PC.monH, PC.monD, 0.75), beige);
+  monitor.position.set(0, monY, PC.monZ);
+  g.add(monitor);
+  const bezel = new Mesh(new PlaneGeometry(PC.screenW + 0.07, PC.screenH + 0.07), dark);
+  bezel.position.set(0, monY, PC.monZ + PC.monD / 2 + 0.001);
+  g.add(bezel);
+  const screen = new Mesh(new PlaneGeometry(PC.screenW, PC.screenH), screenMat);
+  screen.position.set(0, monY, PC.monZ + PC.monD / 2 + 0.002);
+  g.add(screen);
+
+  const keyboard = new Mesh(boxUV(PC.keyW, PC.keyH, PC.keyD, 0.9), keys);
+  keyboard.position.set(0, topY + PC.keyH / 2, PC.keyZ);
+  g.add(keyboard);
+  const mouse = new Mesh(boxUV(0.07, 0.03, 0.11, 1.0), beige);
+  mouse.position.set(PC.mouseX, topY + 0.015, PC.mouseZ);
+  g.add(mouse);
   const led = new Mesh(new BoxGeometry(0.022, 0.012, 0.012), ledMat);
-  led.position.set(0.17, 0.5, 0.162);
+  led.position.set(0.37, topY + PC.caseH * 0.52, faceZ + 0.002);
   g.add(led);
 
-  const cablePts = [new Vector3(0.1, 0.55, -0.2), new Vector3(0.16, 0.3, -0.34), new Vector3(0.3, 0.04, -0.44), new Vector3(0.42, 0.02, -0.52)];
-  const cable = new Mesh(new TubeGeometry(new CatmullRomCurve3(cablePts), 8, 0.018, 4, false), dark);
-  g.add(cable);
+  const cablePts = [
+    new Vector3(0.18, monY - 0.12, PC.monZ - PC.monD / 2),
+    new Vector3(0.26, 1.0, -0.4), new Vector3(0.36, 0.4, -0.42), new Vector3(0.48, 0.02, -0.5),
+  ];
+  g.add(new Mesh(new TubeGeometry(new CatmullRomCurve3(cablePts), 10, 0.018, 4, false), dark));
 
   const light = new PointLight(0x63e6d2, 4.4, 5.2, 1.8);
-  light.position.set(0, 0.7, 0.62);
+  light.position.set(0, monY + 0.15, PC.monZ + 0.62);
   g.add(light);
-  return { group: g, light, cursor, led };
+  return { group: g, light, led };
+}
+
+// ---------- warm wooden chair tucked in front of the desk ----------
+function buildChair(woodMat, cushionMat) {
+  const g = new Group();
+  g.position.set(CHAIR.x, 0, CHAIR.z);
+  g.rotation.y = CHAIR.yaw;
+  const legH = CHAIR.seatY - CHAIR.seatT / 2;
+
+  const seat = new Mesh(boxUV(CHAIR.seatW, CHAIR.seatT, CHAIR.seatD, 1.0), woodMat);
+  seat.position.y = CHAIR.seatY;
+  g.add(seat);
+  const cushion = new Mesh(boxUV(CHAIR.seatW - 0.06, 0.04, CHAIR.seatD - 0.06, 1.0), cushionMat);
+  cushion.position.y = CHAIR.seatY + CHAIR.seatT / 2 + 0.02;
+  g.add(cushion);
+  const backZ = -CHAIR.seatD / 2 + CHAIR.backT / 2;
+  const back = new Mesh(boxUV(CHAIR.backW, CHAIR.backH, CHAIR.backT, 1.0), woodMat);
+  back.position.set(0, CHAIR.seatY + CHAIR.backH / 2, backZ);
+  g.add(back);
+  const backCap = new Mesh(boxUV(CHAIR.backW + 0.04, 0.05, CHAIR.backT + 0.04, 1.0), woodMat);
+  backCap.position.set(0, CHAIR.seatY + CHAIR.backH + 0.02, backZ);
+  g.add(backCap);
+  const legGeo = boxUV(CHAIR.leg, legH, CHAIR.leg, 1.1);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    const leg = new Mesh(legGeo, woodMat);
+    leg.position.set(sx * (CHAIR.seatW / 2 - CHAIR.legInset), legH / 2, sz * (CHAIR.seatD / 2 - CHAIR.legInset));
+    g.add(leg);
+  }
+  const stretcher = new Mesh(boxUV(CHAIR.seatW - 0.16, 0.05, 0.04, 1.0), woodMat);
+  stretcher.position.set(0, 0.17, CHAIR.seatD / 2 - CHAIR.legInset);
+  g.add(stretcher);
+  return g;
 }
 
 // chunky real-looking wooden crate built from the shared painted "wood":
@@ -980,24 +1341,19 @@ export function setupHub(scene) {
     boardGroup.add(f);
   }
 
-  // old computer on a shelf growing out of the side wall: shelf top is the
-  // floor texture, its sides the wall texture
-  const screenMat = new MeshBasicMaterial({ map: screenTex(), fog: false });
-  const cursorMat = new MeshBasicMaterial({ color: 0xb8fff0, fog: false });
+  // proper floor-standing desk against the +X cave wall (legs reach the
+  // floor), the bigger computer with a plain white screen on it, and a chair
+  // tucked in front. Same local numbers drive both visuals and collisions.
+  const screenMat = new MeshBasicMaterial({ color: 0xffffff, fog: false });
   const ledMat = new MeshBasicMaterial({ color: 0x7dff8a, fog: false });
-  const pc = buildComputer(floorPaint, screenMat, cursorMat, ledMat);
+  const pc = buildDesk(woodTopMat, woodSideMat, woodMidMat, screenMat, ledMat);
+  room.add(pc.group);
+  const chairWood = new MeshLambertMaterial({ map: floorPaint, color: 0xd8ae82 });
+  const chairCushion = new MeshLambertMaterial({ color: 0x9c5a44 });
+  room.add(buildChair(chairWood, chairCushion));
   const aPC = COMPUTER_ANGLE;
-  const pSh = dir(aPC).multiplyScalar(roundR(aPC, 0.55) - SHELF.off);
-  const shelfGroup = new Group();
-  shelfGroup.position.set(pSh.x, SHELF.y, pSh.z);
-  shelfGroup.rotation.y = -aPC;
-  shelfGroup.add(new Mesh(makeSlabGeometry(SHELF.pts, SHELF.thick, 1.15), [woodTopMat, woodSideMat]));
-  pc.group.scale.setScalar(PC_SCALE);
-  pc.group.position.set(0.02, SHELF.thick + 0.005, 0.18);
-  shelfGroup.add(pc.group);
-  room.add(shelfGroup);
 
-  // magenta wash around the old computer, like a neon lamp tucked in the corner
+  // magenta wash around the computer, like a neon lamp tucked in the corner
   const pinkPos = dir(aPC - 0.42).multiplyScalar(roundR(aPC, 0) - 0.95);
   const pinkLight = new PointLight(0xff5fc8, 2.0, 3.6, 1.8);
   pinkLight.position.set(pinkPos.x, 1.15, pinkPos.z);
@@ -1005,7 +1361,7 @@ export function setupHub(scene) {
 
   // pixel notes stuck on the wall near the computer
   const noteMat = new MeshLambertMaterial({ map: noteTex() });
-  for (const [da, y, s] of [[-0.34, 1.5, 0.17], [-0.08, 1.72, 0.15], [0.2, 1.44, 0.16]]) {
+  for (const [da, y, s] of [[-0.26, 1.52, 0.17], [-0.02, 1.74, 0.15], [0.22, 1.6, 0.16]]) {
     const a = aPC + da;
     const p = dir(a).multiplyScalar(roundR(a, y) - 0.045);
     const note = new Mesh(new PlaneGeometry(s, s * 1.33), noteMat);
@@ -1083,7 +1439,7 @@ export function setupHub(scene) {
     base[i * 3] = x; base[i * 3 + 1] = y; base[i * 3 + 2] = z;
     pPos[i * 3] = x; pPos[i * 3 + 1] = y; pPos[i * 3 + 2] = z;
     phase[i] = hash(i * 11.3 + 4) * TAU;
-    const nearPc = Math.exp(-Math.hypot(x - pSh.x, z - pSh.z) * 1.2);
+    const nearPc = Math.exp(-Math.hypot(x - DESK.x, z - DESK.z) * 1.2);
     c.copy(warm).lerp(teal, nearPc * 0.8);
     pCol[i * 3] = c.r; pCol[i * 3 + 1] = c.g; pCol[i * 3 + 2] = c.b;
   }
@@ -1127,7 +1483,6 @@ export function setupHub(scene) {
       flame.scale.y = 0.85 + 0.2 * Math.sin(t * 9.3) + 0.1 * Math.sin(t * 15.7);
       pinkLight.intensity = 2.0 + 0.12 * Math.sin(t * 0.9 + 2.1);
       pc.light.intensity = 4.4 + 0.45 * Math.sin(t * 2.3) + 0.2 * Math.sin(t * 7.1);
-      pc.cursor.visible = Math.floor(t * 2.2) % 2 === 0;
       pc.led.visible = Math.sin(t * 3.1) > -0.6;
       const arr = dustGeo.attributes.position.array;
       for (let i = 0; i < COUNT; i++) {
