@@ -151,13 +151,13 @@ locomotion state. `setVisible` toggles `root.visible`.
   `anatFrame` in tracking/world space (identity = palm flat facing down,
   fingers straight forward along `-Z`, thumb toward the midline). Tests and
   the preview lab use it to build the palm-down floor pose.
-- `WRIST_ANAT = (0, 0.002, 0.100)` is the anatomical centre of the
-  circular forearm end ring, which **is** the palm's base ring (`HAND_WRIST`
-  in `handData.js`: circle of radius `0.034 m`, centerY 0.002, exponent 2.0,
-  segments 36, z 0.100). There is no separate wrist mesh or hinge; the palm
+- `WRIST_ANAT = (0, 0, 0.085)` is the anatomical centre of the circular
+  forearm end ring, which **is** the palm's base ring (`HAND_WRIST` in
+  `handData.js`: circle of radius `0.034 m`, centerY 0, exponent 2.0,
+  segments 36, z 0.085). There is no separate wrist mesh or hinge; the palm
   starts directly on the forearm's last ring. `WRIST_LOCAL[side]` is that
-  point rotated into grip space: left `(-0.0020, 0.0868, 0.0497)`, right
-  `(0.0020, 0.0868, 0.0497)`.
+  point rotated into grip space: left `(0, 0.0738, 0.0422)`, right
+  `(0, 0.0738, 0.0422)`.
   `wrist = handPos + WRIST_LOCAL[side]` rotated by the hand's grip quaternion.
 
 ### Arm tube
@@ -169,8 +169,8 @@ locomotion state. `setVisible` toggles `root.visible`.
   frame in `_rebuildArm(arm)`. There is no rounded forearm tip, no separate
   wrist mesh and no wrist bridge.
 - The forearm keeps a **clean round cross-section right up to the wrist**
-  (radius spline → `WRIST_RADIUS = 0.0340 m`); only the palm itself flattens
-  into its trapezoid. Do not morph the last forearm rings toward the palm
+  (radius spline → `WRIST_RADIUS = 0.0340 m`); only the palm piece itself
+  carries the hand shape. Do not morph the last forearm rings toward the palm
   contour — that read as a crooked forearm near the wrist and was removed.
 - Nominal segments: `ARM_SEGMENTS.upper = 0.30`, `ARM_SEGMENTS.forearm = 0.32`
   (`REST_REACH = 0.62`). Past rest reach both segments stretch together.
@@ -229,50 +229,84 @@ locomotion state. `setVisible` toggles `root.visible`.
   0`). `arm.ringRadii` mirrors this (`RING_COUNT + 1` entries). The last ring
   centre is exactly `arm.wrist`. Keep this layout if you edit tests.
 
-### Hand geometry (low-poly procedural)
+### Hand geometry (adapted from the reference gorilla model)
 
-- **Explicit flat-face hand baked in `src/handData.js`** (no per-frame hand
-  generation and no CylinderGeometry/CapsuleGeometry sculpting anywhere).
-  `HAND_PIECES` holds `palm`, `pinkie` (finger 0), `index` (finger 1) and
-  `thumb`; `positions` are flat `[x, y, z]` arrays and `index` holds
-  triangles. Palm vertices are absolute in the canonical left-hand frame;
-  digit vertices are stored relative to their rest pivot. The right hand is
-  the mirror image (x negated, winding swapped).
+- **Explicit triangle hand baked in `src/handData.js`** (no runtime GLB, no
+  per-frame hand generation, no CylinderGeometry/CapsuleGeometry sculpting).
+  The geometry was adapted from the owner's reference GLB, **Fearing Gorilla
+  New Player Model** by octoprosxl (Sketchfab, CC-BY-4.0; source link and
+  credit are in `README.md` under Licenses). Only the left-hand surface is
+  stored (canonical left-hand frame, right hand mirrored at build time).
+  How it was derived from the reference (read-only; the GLB is never loaded
+  by the game and no reference asset, texture or file is shipped):
+  - took every reference triangle whose dominant skin joint is one of the
+    left-hand joints `Hand_L_05`, `Index1_L_06`, `Index2_L_07`,
+    `Middle1_L_08`, `Middle2_L_09`, `Thumb1_L_010`, `Thumb2_L_011` (rest
+    pose, LBS, welded by canonical rest position): 310 triangles, 160
+    vertices; its only boundary is the 8-vertex slanted wrist opening;
+  - the reference canonical frame (X medial/thumb side, Y dorsal, Z toward
+    wrist, origin at the Hand joint) already matches the game's anatomical
+    hand frame (+x medial, +y dorsal, +z toward wrist);
+  - uniformly scaled by `0.9387` so the wrist opening's mean radius is the
+    forearm's `0.034 m`; wrist ring plane at `z = 0.085`, centred on `(0, 0)`
+    (wrist-hole centre `(0.0124, -0.0104)`, mean hole z `-0.0189` in the
+    canonical frame → origin/ring at z `0.085`);
+  - distal joints posed about the canonical X axis: `Index2 -33.55°`,
+    `Middle2 -28.38°`, `Thumb2 +19.57°`, chosen so the two fingertips reach
+    `y = -0.0498` and the thumb's lowest point is `-0.0470` (above the
+    fingertips); `Index1/Middle1/Thumb1` stay in the reference rest pose;
+  - an 8↔36-vertex **wrist collar** (44 triangles) zips the slanted wrist
+    opening to the circular 36-vertex base ring; it is part of the palm
+    piece, its hole-side edges run opposite to the region's boundary edges
+    (consistent winding), and three of those hole edges belong to
+    Thumb1-dominant triangles so the thumb piece is watertight against the
+    collar at rest;
+  - split into pieces by dominant joint: `palm` = Hand 67 reference tris
+    (plus the 44 collar tris), `pinkie` = Middle1+Middle2 (72), `index` =
+    Index1+Index2 (81), `thumb` = Thumb1+Thumb2 (90).
+- **Data layout:** `HAND_PIECES` holds `palm`, `pinkie` (finger 0),
+  `index` (finger 1) and `thumb`; each is `{ pivot, positions, index }`
+  where `positions` is a `Float32Array` of **unique** vertices and `index`
+  is a flat triangle index list. Palm vertices are absolute in the canonical
+  left-hand frame; digit vertices are relative to their rest pivot. The
+  first 36 palm vertices are the circular base ring, counter-clockwise
+  around +Z from +X (so `model.js` can map forearm ring columns to base-ring
+  copies). The right hand is the mirror image (x negated, winding swapped).
 - `buildHandPieceGeometry(piece, side)` emits an **unindexed**
-  `BufferGeometry` (every triangle owns 3 vertices, 18 per wedge) so
-  `computeVertexNormals()` gives crisp flat-shaded facets. It projects fur
-  UVs from canonical hand-frame positions (`handFurU`, `handFurV`; stored
-  base V in `geo.userData.furBaseV`) and stores `geo.userData.seamColumns`
-  for the palm (forearm ring column j → base-ring vertex copies).
-  `HAND_GEOS[side]` caches `palm`, `pinkie`, `index`, `thumb` per side.
-- **`HAND_WRIST`** = `{ z: 0.100, centerY: 0.002, halfWidth: 0.034,
+  `BufferGeometry` (every triangle owns 3 vertices) so `computeVertexNormals()`
+  gives crisp flat-shaded facets. It projects fur UVs from canonical
+  hand-frame positions (`handFurU`, `handFurV`; stored base V in
+  `geo.userData.furBaseV`) and stores `geo.userData.seamColumns` for the palm
+  (forearm ring column j → base-ring vertex copies). `HAND_GEOS[side]`
+  caches `palm`, `pinkie`, `index`, `thumb` per side.
+- **`HAND_WRIST`** = `{ z: 0.085, centerY: 0, halfWidth: 0.034,
   halfHeight: 0.034, exponent: 2.0, segments: 36 }` — a circle that is
-  exactly the forearm's last ring.
-- **`PALM_FRONT`** = `{ z: -0.030, centerY: -0.001, halfWidth: 0.0455,
-  halfHeight: 0.0112, exponent: 3.4 }` — the wider, thinner knuckle ring.
-- **Piece stats (per hand, mirrored):** 126 triangles total, all unindexed
-  flat triangles, all sharing `furMat`:
-  - `palm` — 73 vertices, 36 side quads (72 triangles) + 36-triangle flat
-    front cap = 108 triangles (324 render vertices). Two explicit
-    superellipse rings (`z = 0.100` circular base ring, `z = -0.030`
-    `PALM_FRONT` knuckle ring) plus a front centre. Bounds x ±0.0455,
-    y -0.0122..0.0102, z -0.030..0.100.
-  - `pinkie` / `index` (fingers 0/1) — each a closed 4-corner root + one
-    tip = 5 vertices / 6 triangles (18 render vertices). Pivots (before
-    mirroring): pinkie `(-0.02275, -0.001, -0.030)`, index
-    `(0.02275, -0.001, -0.030)`. Roots are flush on the knuckle plane
-    `z = -0.030`, spanning half the palm width each (`|x| = 0.0004..0.044`,
-    `y = -0.012..0.010` for the outer corners, inner top 0.010), with inner
-    edges on the centreline so the closed fingers form one converging V.
-    Tips: pinkie `(-0.0004, -0.0498, -0.128)`, index
-    `(0.0004, -0.0498, -0.131)` — they converge and nearly touch on the
-    centreline, drooping to the floor-contact height.
-  - `thumb` — closed 4-corner root + tip = 5 vertices / 6 triangles (18
-    render vertices). Pivot `(0.035, 0, 0.004)`; flat root buried in the
-    medial side of the palm (`x = 0.030..0.0335`, `y = -0.0095..0.0085`,
-    `z = -0.016..0.018`); tip at `(0.080, -0.006, -0.023)` sticks out
-    sideways and slightly forward. Bounds x 0.030..0.080, y
-    -0.0095..0.0085, z -0.023..0.018.
+  exactly the forearm's last ring. `superellipsePoint/Normal` stay exported
+  (with w = h and n = 2 they are a circle / its radial normal) and are used
+  by `model.js` for the welded seam normals. `PALM_FRONT` is gone.
+- **Piece stats (per hand, left-canonical before mirroring):** 354
+  triangles total, 225 unique vertices, all unindexed flat triangles sharing
+  `furMat`:
+  - `palm` — 85 unique vertices, 111 triangles (67 reference Hand tris + 44
+    collar tris; 333 render vertices). Pivot `(0, 0, 0)`. Bounds
+    x -0.0651..0.0340, y -0.0340..0.0457, z -0.0195..0.1053 (the reference
+    wrist skin reaches ~2 cm back over the forearm ring, which reads as a
+    chunky wrist cuff). About 0.099 m wide × 0.125 m long × 0.080 m tall.
+  - `pinkie` (finger 0, lateral) — 41 unique vertices, 72 triangles (216
+    render vertices). Pivot = reference Middle1 `(-0.05386, 0.02045,
+    -0.02218)`. Bounds x -0.0827..-0.0249, y -0.0498..0.0442,
+    z -0.0906..0.0014.
+  - `index` (finger 1, medial) — 46 unique vertices, 81 triangles (243
+    render vertices). Pivot = reference Index1 `(-0.00438, 0.02045,
+    -0.02046)`. Bounds x -0.0304..0.0200, y -0.0498..0.0424,
+    z -0.1030..0.0137. The two fingers are separate thick curved digits
+    (no longer converging on the centreline), both curling their tips down
+    to y = -0.0498.
+  - `thumb` — 53 unique vertices, 90 triangles (270 render vertices). Pivot
+    = reference Thumb1 `(0.02443, -0.02093, 0.04290)` (beside the wrist end
+    of the palm). Bounds x -0.0196..0.0695, y -0.0470..0.0374,
+    z -0.0140..0.0945: a heavy medial mass running from the wrist toward the
+    front, hanging just above the fingertips.
 - **Rig structure:** rig children per hand are `palm-<side>`,
   `finger-pivot-<side>-<i>` (`i = 0, 1`) each containing
   `finger-<side>-<i>`, and `thumb-pivot-<side>` containing `thumb-<side>`
@@ -289,15 +323,21 @@ locomotion state. `setVisible` toggles `root.visible`.
   texture or image asset). `DoubleSide` guards against any inward-facing
   triangle. `HAND_COLOR` is an alias of `FUR_COLOR`.
   `buildHandPieceGeometry` projects fur UVs around the wrist axis at the
-  same physical scale as the arm (`u = angle / 2π`, `v = -z / REST_REACH`,
-  shifted at runtime to the forearm ring's `V`), so the strands run
-  continuously from forearm through palm toward the fingers.
+  same physical scale as the arm (`u = angle / 2π` in left-canonical
+  coords, `v = -z / REST_REACH`, shifted at runtime to the forearm ring's
+  `V`), so the strands run continuously from forearm through palm toward
+  the fingers. The palm's base-ring copies get the welded seam normals from
+  `_rebuildArm` (so palm faces containing ring vertices are not purely flat
+  shaded at the seam; all other faces, and all finger/thumb faces, are flat
+  shaded).
 - **Floor contact values** (palm flat at `handPos.y = 0.05`, measured by
-  `test/model.test.mjs`): fingertips `y ≈ 0.0002 m` (both fingers); thumb
-  `≈ 0.0405 m`; palm `≈ 0.0180 m`; forearm tube `≈ 0.0177 m`. The finger
-  tips are the contact surface; the palm clears them by >1.7 cm. If you
-  change the finger tips, `HAND_WRIST`, `WRIST_ANAT` or the forearm profile,
-  rerun the floor-contact test and re-check these numbers.
+  `test/model.test.mjs`): fingertips `y ≈ 0.0002 m` (both fingers); palm
+  `≈ 0.0160 m`; thumb `≈ 0.0030 m` (still >2 mm above the fingertips, which
+  the floor-contact test requires); forearm tube `≈ 0.0160 m`. The
+  fingertip tips are the contact surface; the palm and forearm clear them
+  by ~1.6 cm. If you change the finger rest pose, the collar, `HAND_WRIST`,
+  `WRIST_ANAT` or the forearm profile, rerun the floor-contact test and
+  re-check these numbers.
 
 ## Tests
 
@@ -309,19 +349,22 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
 - `test/model.test.mjs` (8 tests) covers: shoulders/head yaw only; one
   seamless tube per arm with a real bent elbow and open wrist ring that is
   the palm's base ring (no separate wrist mesh); stretching, snap turns, and
-  floor contact; the hand rigs' deliberate inward `HAND_TURN`; the low-poly
-  fur hand anatomy (arm, palm, two knuckle-pivoted triangular fingers and
-  lateral triangular thumb all share `furMat` and have flat-shaded explicit
-  triangles, finite unit normals and in-scale fur UVs; zero rest pivot
-  rotations; palm ~0.091 × 0.130 × 0.068 m built from the circular
-  `HAND_WRIST` base ring and the wider flattened `PALM_FRONT` knuckle ring;
-  two closed triangular fingers converging on the centreline with tips
-  nearly touching; a lateral thumb wedge; left and right hands exact
-  mirrors); the palm-down push-off pose where fingertips are the lowest
-  surface at `y ≈ 0`, the palm, thumb and forearm stay above; and the hand
-  pitch/roll/yaw/combined poses with palm geometry rigid in the hand frame,
-  the forearm's last ring rolling with the palm, and the frame and tangent
-  turning gradually between rings even at extreme wrist angles.
+  floor contact; the hand rigs' deliberate inward `HAND_TURN`; the adapted
+  reference gorilla hand (piece data and mesh counts: palm 111 tris / 85
+  unique verts, pinkie 72/41, index 81/46, thumb 90/53, i.e. 354 tris per
+  hand; the first 36 palm vertices form the circular `HAND_WRIST` ring in
+  CCW order; palm is a chunky block; the two thick fingers hang from the
+  reference knuckle pivots, curl their tips to y = -0.0498 and reach forward
+  past the palm; the heavy thumb sits on the medial side just above the
+  fingertips; arm and hand share one double-sided `furMat`, unindexed
+  triangles with finite unit normals and in-scale fur UVs; fingers/thumb
+  flat-shaded, palm ring carries welded seam normals; zero rest pivot
+  rotations; left and right hands exact mirrors); the palm-down push-off
+  pose where fingertips are the lowest surface at `y ≈ 0`, the palm, thumb
+  and forearm stay above; and the hand pitch/roll/yaw/combined poses with
+  palm geometry rigid in the hand frame, the forearm's last ring rolling
+  with the palm, and the frame and tangent turning gradually between rings
+  even at extreme wrist angles.
 - `assertGlued()` checks physics-hand attachment, the hand group copying the
   controller quaternion 1:1, finite positions/normals, unit normals, smooth
   ring steps/radii, the tube ending exactly at the wrist ring, the palm base
@@ -400,7 +443,7 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
   reload), plus the build lag. When the owner reports "nothing changed",
   first confirm which URL they opened and have them reload/reopen the tab
   after the cache has expired (or clear site data).
-- **Low-poly procedural hand rework (current):** the owner asked to rework
+- **Low-poly procedural hand rework (superseded by the reference-adapted hand):** the owner asked to rework
   the hand model completely as a low-poly procedural model, using the
   `hand.glb` / reference gorilla model only as a proportions and silhouette
   reference (never loaded into the game, no vertices copied, no asset or
@@ -432,6 +475,25 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
   Tests (8 model / 27 total) and docs updated; verified only with Node tests
   + local browser preview renders — not on a real headset, owner confirms on
   Quest 3.
+- **Reference-adapted gorilla hand (current):** the owner asked to stop
+  hand-authoring the hand triangles and instead adapt the reference GLB
+  ("скопировать все с модели ... не прям перенести, а адаптировать").
+  `src/handData.js` now holds the adapted reference left-hand surface
+  (354 triangles / 225 unique vertices): palm block + 44-triangle wrist
+  collar to the round forearm ring (`HAND_WRIST` = circle r 0.034 at
+  z 0.085, `WRIST_ANAT = (0, 0, 0.085)`, `WRIST_LOCAL` both sides
+  `(0, 0.0738, 0.0422)`), two thick curled fingers (72 + 81 tris) on
+  reference knuckle pivots (Middle1 `-0.05386, 0.02045, -0.02218`; Index1
+  `-0.00438, 0.02045, -0.02046`) and a heavy medial thumb (90 tris, pivot
+  `0.02443, -0.02093, 0.04290`). Reference scale 0.9387, distal joints posed
+  (`Index2 -33.55°`, `Middle2 -28.38°`, `Thumb2 +19.57°`) so fingertips rest
+  at y = -0.0498 and thumb at -0.0470. The GLB is not loaded or shipped; the
+  source model is credited in `README.md` Licenses (CC-BY-4.0, octoprosxl).
+  Everything else is unchanged: rig/pivot/root structure, `HAND_TURN`,
+  shared `furMat`, fur UV projection, stretchy arm tube, locomotion code.
+  `PALM_FRONT` removed; tests (`test/model.test.mjs` hand test) rewritten for
+  the new data; floor contact at `handPos.y = 0.05`: fingertips `0.0002 m`,
+  thumb `0.0030 m`, palm and forearm `0.0160 m`.
 - **Hub collision-matching + desk/chair round (current, after `1605bda`):**
   owner asked for all map collisions to match the textured geometry, the
   table to stand on the floor and be bigger (the computer especially), a
@@ -472,6 +534,7 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
   VR still needs the owner to wear and confirm in the headset. Do not treat
   CDP clicks as a real VR test.
 - Known simplifications: fingers are static (no finger tracking, pivots
-  unrotated); hand pieces are sealed simple wedges whose roots sit inside /
-  flush with the palm; no body or head mesh yet; `makeFurTexture` is
-  canvas-only.
+  unrotated); hand pieces are cut from one reference surface into
+  palm / finger / thumb meshes that meet edge-to-edge at rest (rotating a
+  pivot would open the cut); the collar lives in the palm piece; no body or
+  head mesh yet; `makeFurTexture` is canvas-only.

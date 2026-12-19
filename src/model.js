@@ -11,15 +11,15 @@
 //
 // The hands are drawn exactly where the locomotion code keeps the physical
 // hands (player.lastLeft/RightHandPosition), so what you see is what you push
-// off with. Each hand is a low-poly faceted fur hand (generated in
-// handData.js) built from explicit flat faces: a flat trapezoid palm that
-// starts directly at the forearm's last ring, two triangular fingers
-// converging to nearly touching tips, and one lateral triangular thumb. It is
-// built in the anatomical hand frame (+x across the knuckles toward the
-// thumb, +y out of the back of the hand, +z toward the wrist with the fingers
-// pointing -z). Both the arm and the hand share one fur material and one fur
-// texture; hand UVs are generated in the same physical scale and strand
-// direction as the forearm, so the fur continues across the wrist.
+// off with. Each hand is a low-poly gorilla hand adapted from the reference
+// player model (see handData.js): a chunky polygonal palm block with a short
+// wrist collar, two thick fingers curling down to the floor and one heavy
+// thumb along the medial side. It is built in the anatomical hand frame (+x
+// across the knuckles toward the thumb, +y out of the back of the hand, +z
+// toward the wrist with the fingers pointing -z). Both the arm and the hand
+// share one fur material and one fur texture; hand UVs are generated in the
+// same physical scale and strand direction as the forearm, so the fur
+// continues across the wrist.
 //
 // There is no separate wrist mesh, cuff or hinge: the palm's base ring is the
 // forearm's last ring (locked in the hand frame, with shared welded normals),
@@ -194,9 +194,9 @@ const forearmRadius = makeRadiusCurve(FOREARM_RADIUS_PROFILE);
 const SHOULDER_RADIUS = upperRadius(0);
 const WRIST_RADIUS = forearmRadius(1);
 
-// Low-poly hand geometry (see handData.js). HAND_PIECES holds the explicit
-// flat-face palm and the digits (0 = lateral/pinkie side, 1 = medial/index
-// side with the thumb); digit vertices are relative to their knuckle pivot.
+// Low-poly hand geometry (see handData.js). HAND_PIECES holds the adapted
+// reference palm and digits (0 = lateral/pinkie side, 1 = medial/index side
+// with the thumb); digit vertices are relative to their knuckle pivot.
 // There is no separate wrist mesh: the forearm tube ends in the palm's base
 // ring in the same hand frame.
 const FINGER_PIECES = Object.freeze(['pinkie', 'index']);
@@ -489,13 +489,13 @@ export class GorillaModel {
     const geos = HAND_GEOS[side];
     const flip = side === 'left' ? 1 : -1; // +x is the thumb side: left +x, right -x
 
-    // flat trapezoid palm: its base ring is the forearm's last ring, so the
+    // chunky reference palm: its base ring is the forearm's last ring, so the
     // arm ends directly in the palm with no separate wrist piece or hinge
     const palm = new Mesh(geos.palm, this.furMat);
     palm.name = `palm-${side}`;
     rig.add(palm);
 
-    // two triangular fingers: 0 is the lateral (pinkie-side) finger, 1 is the
+    // two thick fingers: 0 is the lateral (pinkie-side) finger, 1 is the
     // medial (index, thumb-side) finger. Each digit hangs from a knuckle pivot
     // so finger bending can be added later.
     for (let i = 0; i < FINGER_PIECES.length; i++) {
@@ -510,8 +510,8 @@ export class GorillaModel {
       rig.add(pivot);
     }
 
-    // one lateral thumb wedge on the thumb side (+x left / -x right),
-    // hinged at its root inside the palm side so it clears the floor
+    // one heavy thumb on the thumb side (+x left / -x right), hinged at its
+    // root inside the palm side so it clears the floor
     const thumb = new Mesh(geos.thumb, this.furMat);
     thumb.name = `thumb-${side}`;
     const thumbPivot = new Group();

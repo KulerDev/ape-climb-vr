@@ -1,45 +1,36 @@
-// Low-poly procedural gorilla hand geometry (canonical left hand, anatomical
-// frame). It is built from a few explicit flat faces, not sculpted lofts or
-// primitives:
-//
-//   * palm  - a flat trapezoid that starts as the forearm's last ring at
-//             HAND_WRIST.z and widens and flattens toward the knuckles;
-//   * two fingers - triangular pyramids with wide roots across the palm front
-//             that converge toward nearly touching tips (closed fingers);
-//   * thumb - one triangular lateral wedge on the medial side of the palm.
+// Low-poly gorilla hands adapted from the reference gorilla player model
+// ("Fearing Gorilla New Player Model" by octoprosxl, CC-BY-4.0; see README).
+// The left-hand surface (palm block, two thick fingers, thumb) was extracted
+// from the reference's skinned rest mesh, rescaled to the arm's wrist radius,
+// posed so the fingertips rest on the floor and re-joined to the round forearm
+// ring with a short wrist collar. It is stored here as plain explicit
+// triangles (unique vertices + triangle indices per piece), not loaded from
+// the GLB at runtime.
 //
 // Axes (metres): +x across the palm toward the thumb side, +y out of the back
 // of the hand (the palm faces -y), +z toward the forearm (the fingers point
-// -z). There is no separate wrist piece: the forearm tube ends directly in the
-// palm's base ring, which is HAND_WRIST. The right hand is the mirror image
-// (x negated) built by the model.
+// -z). There is no separate wrist piece: the palm's base ring is the forearm
+// tube's last ring (HAND_WRIST), welded vertex for vertex. The right hand is
+// the mirror image (x negated) built by the model.
 //
-// `positions` are flat [x, y, z] arrays and `index` holds triangles. Palm
-// vertices are absolute in the canonical hand frame; digit vertices are
-// relative to their rest pivot (pivots are unbent for now).
+// Digit vertices are relative to their rest knuckle pivot (pivots are unbent);
+// palm vertices are absolute in the canonical hand frame. The first 36 palm
+// vertices are the circular wrist base ring, counter-clockwise around +Z from
+// +X, shared with the forearm's last ring.
 
-// The palm's base ring is a circle of radius 0.034 m, exactly the forearm's
-// last ring: the forearm tube ends here and the flat trapezoid palm begins.
+// Forearm end / palm base ring in the anatomical hand frame: radius 0.034 m
+// centred on the wrist axis at z = 0.085.
 export const HAND_WRIST = Object.freeze({
-  z: 0.100,
-  centerY: 0.002,
+  z: 0.085,
+  centerY: 0,
   halfWidth: 0.034,
   halfHeight: 0.034,
   exponent: 2.0,
   segments: 36,
 });
 
-// Knuckle end of the trapezoid palm: wider and thinner than the wrist ring.
-export const PALM_FRONT = Object.freeze({
-  z: -0.030,
-  centerY: -0.001,
-  halfWidth: 0.0455,
-  halfHeight: 0.0112,
-  exponent: 3.4,
-});
-
 // Point on a superellipse (|x/w|^n + |y/h|^n = 1) along the ray at polar
-// angle `theta` from the centre. Used by the palm's base and knuckle rings.
+// angle `theta` from the centre.
 export function superellipsePoint(w, h, n, theta) {
   const c = Math.cos(theta);
   const s = Math.sin(theta);
@@ -58,145 +49,169 @@ export function superellipseNormal(w, h, n, theta) {
   return [nx / len, ny / len];
 }
 
-function signedVolume(positions, index) {
-  let v = 0;
-  for (let i = 0; i < index.length; i += 3) {
-    const a = index[i] * 3;
-    const b = index[i + 1] * 3;
-    const c = index[i + 2] * 3;
-    const ax = positions[a], ay = positions[a + 1], az = positions[a + 2];
-    const bx = positions[b], by = positions[b + 1], bz = positions[b + 2];
-    const cx = positions[c], cy = positions[c + 1], cz = positions[c + 2];
-    v += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
-  }
-  return v / 6;
-}
+// Knuckle pivot of the medial (thumb-side) finger, shared by its index.
+const PIVOT_INDEX = [-0.00438, 0.020447, -0.020462];
 
-function flipTriangles(index) {
-  for (let i = 0; i < index.length; i += 3) {
-    const t = index[i + 1];
-    index[i + 1] = index[i + 2];
-    index[i + 2] = t;
-  }
-}
-
-// Flat trapezoid palm: two explicit superellipse rings (wrist base and
-// knuckle front) closed by a flat front cap. The base ring is a single clean
-// loop of HAND_WRIST.segments vertices: it is shared with the forearm's last
-// ring, so the arm continues straight into the hand.
-function buildPalm() {
-  const SEG = HAND_WRIST.segments;
-  const positions = [];
-  for (let k = 0; k < SEG; k++) {
-    const th = (k / SEG) * Math.PI * 2;
-    const [dx, dy] = superellipsePoint(HAND_WRIST.halfWidth, HAND_WRIST.halfHeight, HAND_WRIST.exponent, th);
-    positions.push(dx, HAND_WRIST.centerY + dy, HAND_WRIST.z);
-  }
-  for (let k = 0; k < SEG; k++) {
-    const th = (k / SEG) * Math.PI * 2;
-    const [dx, dy] = superellipsePoint(PALM_FRONT.halfWidth, PALM_FRONT.halfHeight, PALM_FRONT.exponent, th);
-    positions.push(dx, PALM_FRONT.centerY + dy, PALM_FRONT.z);
-  }
-  const centre = positions.length / 3;
-  positions.push(0, PALM_FRONT.centerY, PALM_FRONT.z);
-  const index = [];
-  for (let k = 0; k < SEG; k++) {
-    const k1 = (k + 1) % SEG;
-    const b0 = k, b1 = k1, f0 = SEG + k, f1 = SEG + k1;
-    // outward-facing side trapezoid split into two triangles
-    index.push(b0, f0, b1);
-    index.push(b1, f0, f1);
-    // flat front cap hidden behind the finger roots
-    index.push(f0, centre, f1);
-  }
-  // make sure the faces point out of the palm (side faces away from the
-  // wrist axis, cap toward the fingers)
-  const pos = new Float32Array(positions);
-  let out = 0;
-  for (let t = 0; t < index.length; t += 3) {
-    const ia = index[t] * 3, ib = index[t + 1] * 3, ic = index[t + 2] * 3;
-    const ax = pos[ia], ay = pos[ia + 1], az = pos[ia + 2];
-    const e1x = pos[ib] - ax, e1y = pos[ib + 1] - ay, e1z = pos[ib + 2] - az;
-    const e2x = pos[ic] - ax, e2y = pos[ic + 1] - ay, e2z = pos[ic + 2] - az;
-    const nx = e1y * e2z - e1z * e2y;
-    const ny = e1z * e2x - e1x * e2z;
-    const nz = e1x * e2y - e1y * e2x;
-    const cx = (ax + pos[ib] + pos[ic]) / 3;
-    const cy = (ay + pos[ib + 1] + pos[ic + 1]) / 3;
-    const cz = (az + pos[ib + 2] + pos[ic + 2]) / 3;
-    if (t < SEG * 6) {
-      out += nx * cx + ny * (cy - 0.0015);
-    } else {
-      out += nz * -1;
-    }
-  }
-  if (out < 0) flipTriangles(index);
-  return { pivot: [0, 0, 0], positions: pos, index };
-}
-
-// One triangular wedge: a flat four-corner root and a single sharp tip.
-// `corners` are canonical absolute points, `apex` is the tip, and every
-// stored vertex is made relative to `pivot`.
-function buildWedge(pivot, corners, apex) {
-  const abs = [...corners, apex];
-  const positions = [];
-  for (const p of abs) positions.push(p[0] - pivot[0], p[1] - pivot[1], p[2] - pivot[2]);
-  const index = [
-    0, 1, 2, 0, 2, 3,       // root face (closed, hidden in the palm)
-    0, 1, 4, 1, 2, 4,       // four flat triangular sides to the tip
-    2, 3, 4, 3, 0, 4,
+// ---- palm: reference palm block + wrist collar to the round forearm ring ----
+const PALM_POSITIONS = [
+    0.034, 0, 0.085, 0.033483, 0.005904, 0.085, 0.03195, 0.011629, 0.085, 0.029445, 0.017, 0.085,
+    0.026046, 0.021855, 0.085, 0.021855, 0.026046, 0.085, 0.017, 0.029445, 0.085, 0.011629, 0.03195, 0.085,
+    0.005904, 0.033483, 0.085, 0, 0.034, 0.085, -0.005904, 0.033483, 0.085, -0.011629, 0.03195, 0.085,
+    -0.017, 0.029445, 0.085, -0.021855, 0.026046, 0.085, -0.026046, 0.021855, 0.085, -0.029445, 0.017, 0.085,
+    -0.03195, 0.011629, 0.085, -0.033483, 0.005904, 0.085, -0.034, 0, 0.085, -0.033483, -0.005904, 0.085,
+    -0.03195, -0.011629, 0.085, -0.029445, -0.017, 0.085, -0.026046, -0.021855, 0.085, -0.021855, -0.026046, 0.085,
+    -0.017, -0.029445, 0.085, -0.011629, -0.03195, 0.085, -0.005904, -0.033483, 0.085, 0, -0.034, 0.085,
+    0.005904, -0.033483, 0.085, 0.011629, -0.03195, 0.085, 0.017, -0.029445, 0.085, 0.021855, -0.026046, 0.085,
+    0.026046, -0.021855, 0.085, 0.029445, -0.017, 0.085, 0.03195, -0.011629, 0.085, 0.033483, -0.005904, 0.085,
+    -0.037278, -0.020667, 0.078728, -0.035209, -0.01415, 0.100328, -0.052556, -0.006556, 0.097476, -0.055881, -0.006489, 0.080519,
+    -0.042571, -0.019476, 0.047441, -0.050017, 0.011606, 0.097744, -0.060547, -0.005622, 0.050827, -0.043446, -0.008681, 0.023522,
+    -0.061122, 0.011976, 0.076618, -0.047175, 0.029327, 0.090606, -0.054633, 0.033955, 0.071434, -0.06499, 0.01308, 0.047024,
+    -0.058559, 0.034662, 0.041939, -0.060137, 0.003562, 0.02785, -0.047931, -0.004808, -0.003654, -0.063679, 0.004821, 0.001435,
+    -0.064229, 0.016437, 0.025924, -0.058289, 0.036123, 0.021136, -0.065096, 0.018637, 0.001126, -0.0596, 0.036231, -0.003128,
+    0.004105, 0.041002, 0.005681, 0.008051, 0.03744, 0.025277, 0.025761, 0.020076, 0.022917, 0.019993, 0.028848, 0.002821,
+    -0.001017, 0.042376, -0.017527, 0.022814, -0.00065, 0.014493, 0.019501, 0.008628, 0.002616, -0.033502, 0.010106, 0.105261,
+    -0.010115, -0.020948, 0.094528, -0.034298, 0.034009, 0.093217, -0.038877, 0.044179, 0.068045, -0.007576, 0.031141, 0.088739,
+    -0.01154, 0.042908, 0.062646, 0.017207, 0.020899, 0.079637, 0.014186, 0.033772, 0.055019, -0.043367, 0.044823, 0.037125,
+    -0.017075, 0.044557, 0.03136, -0.044539, 0.045381, 0.015673, -0.047411, 0.044169, -0.009111, -0.019834, 0.04565, 0.009543,
+    -0.024935, 0.041208, -0.019471, -0.002564, -0.016093, 0.006563, -0.019577, -0.026147, 0.037658, -0.02134, -0.014173, 0.01371,
+    -0.026019, -0.002525, -0.01582, -0.013098, -0.027834, 0.069304, 0.011467, -0.028287, 0.082499, 0.025521, -0.032554, 0.064445,
+    0.031295, -0.014366, 0.071674,
   ];
-  const pos = new Float32Array(positions);
-  if (signedVolume(pos, index) < 0) flipTriangles(index);
-  return { pivot: pivot.slice(), positions: pos, index };
+const PALM_INDEX = [
+    36, 37, 38, 36, 38, 39, 40, 36, 39, 39, 38, 41, 40, 39, 42, 43,
+    40, 42, 39, 41, 44, 42, 39, 44, 44, 41, 45, 44, 45, 46, 47, 44,
+    46, 42, 44, 47, 47, 46, 48, 43, 42, 49, 49, 42, 47, 50, 43, 49,
+    50, 49, 51, 52, 47, 48, 49, 47, 52, 51, 49, 52, 52, 48, 53, 51,
+    52, 54, 54, 52, 53, 54, 53, 55, 56, 57, 58, 56, 58, 59, 60, 56,
+    59, 59, 58, 61, 59, 61, 62, 41, 38, 37, 41, 37, 63, 63, 37, 64,
+    45, 41, 63, 45, 63, 65, 46, 45, 65, 46, 65, 66, 66, 65, 67, 48,
+    46, 66, 68, 67, 69, 66, 67, 68, 68, 69, 70, 48, 66, 71, 71, 66,
+    68, 53, 48, 71, 72, 68, 70, 71, 68, 72, 72, 70, 57, 53, 71, 73,
+    73, 71, 72, 55, 53, 73, 55, 73, 74, 75, 72, 57, 73, 72, 75, 74,
+    73, 75, 75, 57, 56, 74, 75, 76, 76, 75, 56, 76, 56, 60, 77, 78,
+    79, 80, 79, 43, 79, 40, 43, 79, 78, 40, 80, 43, 50, 78, 36, 40,
+    78, 81, 36, 81, 37, 36, 81, 64, 37, 69, 7, 6, 69, 8, 7, 69,
+    9, 8, 69, 10, 9, 69, 67, 10, 67, 11, 10, 67, 12, 11, 67, 13,
+    12, 67, 65, 13, 65, 14, 13, 65, 15, 14, 65, 16, 15, 65, 63, 16,
+    63, 17, 16, 63, 18, 17, 63, 19, 18, 63, 20, 19, 63, 21, 20, 63,
+    22, 21, 63, 23, 22, 63, 24, 23, 63, 64, 24, 64, 25, 24, 64, 26,
+    25, 64, 27, 26, 64, 28, 27, 64, 29, 28, 64, 82, 29, 82, 30, 29,
+    82, 83, 30, 83, 31, 30, 83, 32, 31, 83, 33, 32, 83, 84, 33, 84,
+    34, 33, 84, 35, 34, 84, 0, 35, 84, 1, 0, 84, 2, 1, 84, 3,
+    2, 84, 4, 3, 84, 5, 4, 84, 69, 5, 69, 6, 5,
+];
+
+// ---- fingers: two thick curved fingers resting closed on the floor ----
+const PINKIE_POSITIONS = [
+    -0.011241, -0.00181, 0.023306, -0.012471, -0.019389, 0.000085, -0.009824, -0.015626, 0.023615, -0.017053, -0.005333, 0.000625,
+    -0.005745, 0.015784, 0.019052, -0.011815, 0.008166, -0.002468, -0.01747, -0.020363, -0.022344, -0.022168, -0.008083, -0.022882,
+    -0.017321, 0.003564, -0.026657, -0.020965, -0.011491, -0.049432, -0.024815, -0.017672, -0.04289, -0.026262, -0.031267, -0.062784,
+    -0.020781, -0.02511, -0.038073, -0.028853, -0.038438, -0.05871, -0.025851, -0.041721, -0.051668, -0.022185, -0.070247, -0.06759,
+    -0.017202, -0.04717, -0.054513, -0.004578, 0.008012, -0.031965, 0.008116, 0.003012, -0.035699, -0.000298, -0.015269, -0.055482,
+    -0.010748, -0.011053, -0.054936, -0.007476, -0.034953, -0.067748, -0.017792, -0.034631, -0.068394, -0.006142, -0.043363, -0.064197,
+    0.02892, 0.020761, 0.002709, 0.014866, 0.00855, -0.012844, 0.001554, 0.013654, -0.007888, 0.006444, 0.023722, 0.013069,
+    0.018976, -0.007206, -0.014001, 0.02603, -0.002103, -0.003056, 0.027836, -0.022971, 0.00636, 0.014087, -0.022492, -0.01031,
+    0.012833, -0.010473, -0.034984, 0.008005, -0.023253, -0.030888, -0.000063, -0.030113, -0.042954, 0.00362, -0.02373, -0.050362,
+    -0.007028, -0.046201, -0.055908, 0.005924, -0.025255, 0.018526, 0.000593, -0.026315, -0.004395, -0.004757, -0.026527, -0.02576,
+    -0.010447, -0.030405, -0.03839,
+  ];
+const PINKIE_INDEX = [
+    0, 1, 2, 0, 3, 1, 4, 3, 0, 4, 5, 3, 3, 6, 1, 5,
+    7, 3, 3, 7, 6, 5, 8, 7, 7, 8, 9, 6, 7, 10, 7, 9,
+    10, 10, 9, 11, 6, 10, 12, 10, 11, 13, 12, 10, 13, 12, 13, 14,
+    14, 13, 15, 14, 15, 16, 17, 18, 19, 17, 19, 20, 8, 17, 20, 8,
+    20, 9, 20, 19, 21, 9, 20, 22, 20, 21, 22, 9, 22, 11, 13, 11,
+    22, 13, 22, 15, 15, 22, 21, 15, 21, 23, 24, 25, 26, 24, 26, 27,
+    27, 26, 5, 27, 5, 4, 25, 17, 26, 25, 18, 17, 28, 18, 25, 29,
+    28, 25, 29, 25, 24, 30, 28, 29, 30, 31, 28, 31, 32, 28, 28, 32,
+    18, 31, 33, 32, 32, 33, 34, 18, 32, 35, 32, 34, 35, 35, 34, 36,
+    18, 35, 19, 35, 36, 23, 19, 35, 23, 19, 23, 21, 26, 8, 5, 26,
+    17, 8, 37, 31, 30, 37, 38, 31, 2, 38, 37, 2, 1, 38, 38, 33,
+    31, 1, 39, 38, 38, 39, 33, 1, 6, 39, 39, 6, 12, 33, 39, 40,
+    39, 12, 40, 40, 12, 14, 33, 40, 34, 40, 14, 16, 34, 40, 16, 34,
+    16, 36, 16, 23, 36, 16, 15, 23,
+];
+const INDEX_POSITIONS = [
+    0.019236, 0.01252, 0.00263, 0.024373, 0.008401, 0.023282, 0.023881, -0.011819, 0.023078, 0.003363, 0.02193, 0.002935,
+    -0.001761, 0.013508, -0.019596, 0.020741, -0.005444, 0.003078, 0.017045, -0.031373, 0.024531, 0.01513, -0.023152, 0.00381,
+    0.011416, 0.006897, -0.019692, -0.007045, 0.009472, -0.043858, 0.013257, -0.006907, -0.019301, 0.009381, -0.020605, -0.01935,
+    0.006051, 0.0038, -0.043218, 0.008501, -0.008335, -0.041653, 0.005233, -0.020351, -0.040744, 0.000251, -0.026394, -0.051728,
+    0.004369, -0.020007, -0.057663, -0.003715, -0.04466, -0.067456, -0.00219, -0.04264, -0.075315, 0.000426, -0.012947, -0.063261,
+    -0.010433, -0.009844, -0.065937, -0.004089, -0.035319, -0.079523, -0.017469, -0.070247, -0.08205, -0.014365, -0.036845, -0.082585,
+    -0.023445, -0.002103, -0.004774, -0.017337, -0.021498, -0.018515, -0.021639, -0.022971, 0.004642, -0.021441, -0.005836, -0.019639,
+    -0.020555, 0.020761, 0.000991, -0.015936, 0.009529, -0.01964, -0.021108, -0.020651, -0.040092, -0.025717, -0.007374, -0.041793,
+    -0.020423, 0.005655, -0.043482, -0.021283, -0.011419, -0.063719, -0.025455, -0.018936, -0.05767, -0.02382, -0.034607, -0.079567,
+    -0.021449, -0.026306, -0.051276, -0.026004, -0.04221, -0.074841, -0.023427, -0.044682, -0.066715, -0.013829, -0.048005, -0.067572,
+    -0.010653, -0.02917, -0.049316, -0.008078, -0.025238, -0.039857, -0.004135, -0.026411, -0.018638, -0.000242, -0.026844, 0.005131,
+    0.001816, -0.036539, 0.027025, -0.01696, -0.03462, 0.034171,
+  ];
+const INDEX_INDEX = [
+    0, 1, 2, 3, 1, 0, 0, 4, 3, 5, 2, 6, 0, 2, 5, 5,
+    6, 7, 0, 8, 4, 5, 8, 0, 8, 9, 4, 7, 10, 5, 5, 10,
+    8, 7, 11, 10, 8, 12, 9, 10, 12, 8, 11, 13, 10, 10, 13, 12,
+    11, 14, 13, 13, 14, 15, 13, 15, 16, 12, 13, 16, 16, 15, 17, 16,
+    17, 18, 9, 12, 19, 12, 16, 19, 19, 16, 18, 9, 19, 20, 19, 18,
+    21, 20, 19, 21, 22, 21, 18, 20, 21, 23, 22, 23, 21, 24, 25, 26,
+    24, 27, 25, 28, 27, 24, 28, 29, 27, 27, 30, 25, 29, 31, 27, 27,
+    31, 30, 29, 32, 31, 31, 32, 33, 30, 31, 34, 31, 33, 34, 34, 33,
+    35, 30, 34, 36, 34, 35, 37, 36, 34, 37, 36, 37, 38, 38, 37, 22,
+    38, 22, 39, 4, 32, 29, 4, 9, 32, 3, 29, 28, 3, 4, 29, 37,
+    23, 22, 37, 35, 23, 33, 23, 35, 33, 20, 23, 32, 20, 33, 32, 9,
+    20, 39, 22, 18, 39, 18, 17, 15, 39, 17, 15, 40, 39, 40, 38, 39,
+    40, 36, 38, 14, 40, 15, 41, 36, 40, 14, 41, 40, 41, 30, 36, 25,
+    30, 41, 42, 41, 14, 25, 41, 42, 42, 14, 11, 26, 25, 42, 43, 42,
+    11, 26, 42, 43, 43, 11, 7, 7, 44, 43, 7, 6, 44, 43, 45, 26,
+    43, 44, 45,
+];
+
+// ---- thumb: thick medial wedge down the side of the palm ----
+const THUMB_POSITIONS = [
+    -0.007221, 0.04183, 0.036741, 0.006867, 0.006565, 0.028778, 0.009237, 0.027642, 0.021385, -0.010242, 0.054703, 0.012123,
+    0.013456, 0.000891, 0.014454, 0.00706, 0.039535, 0.001228, -0.016377, 0.058372, -0.017619, 0.016188, 0.017196, 0.008879,
+    0.02023, -0.012002, 0.001403, 0.001333, 0.041007, -0.019979, 0.023401, 0.002224, -0.002565, 0.029548, -0.020006, -0.016021,
+    0.014422, 0.026396, -0.005731, 0.03275, -0.009234, -0.016076, 0.04184, -0.019805, -0.043828, 0.021151, 0.01166, -0.014118,
+    0.008243, 0.025175, -0.022856, -0.001615, 0.020281, -0.028403, 0.001626, 0.012179, -0.029077, 0.014842, 0.012772, -0.023307,
+    0.031421, 0.000202, -0.022948, 0.026078, 0.003557, -0.031446, 0.043518, -0.014414, -0.042031, 0.043143, -0.010316, -0.046685,
+    0.039803, -0.007528, -0.049971, 0.045108, -0.019152, -0.056876, -0.004927, 0.02956, -0.04028, -0.009915, -0.001989, -0.020901,
+    -0.011764, 0.010005, -0.038826, -0.025989, -0.009665, -0.015714, -0.026993, 0.004839, -0.036333, -0.044005, -0.005216, -0.005238,
+    -0.037526, -0.006902, 0.026408, -0.019615, -0.01488, 0.014384, -0.034543, -0.000016, 0.051632, -0.005855, -0.015593, 0.001045,
+    -0.002542, -0.004585, -0.024799, 0.001212, -0.014569, -0.007419, -0.012961, -0.007355, 0.039603, 0.001093, -0.011622, 0.021549,
+    0.007647, -0.012456, 0.00844, 0.013503, -0.023027, -0.004644, 0.023392, -0.026069, -0.021589, 0.017637, -0.023036, -0.030919,
+    0.00627, -0.023256, -0.019229, 0.035703, -0.021056, -0.050468, 0.037795, -0.023223, -0.045166, 0.003094, -0.010967, -0.029127,
+    0.015485, -0.013426, -0.037282, 0.03362, -0.016506, -0.05309, 0.00719, 0.003826, -0.029863, 0.01951, -0.002463, -0.037243,
+    0.037007, -0.011568, -0.053325,
+  ];
+const THUMB_INDEX = [
+    0, 1, 2, 3, 0, 2, 2, 1, 4, 3, 2, 5, 6, 3, 5, 2,
+    4, 7, 5, 2, 7, 7, 4, 8, 6, 5, 9, 7, 8, 10, 10, 8,
+    11, 5, 7, 12, 9, 5, 12, 12, 7, 10, 10, 11, 13, 13, 11, 14,
+    12, 10, 15, 15, 10, 13, 9, 12, 16, 16, 12, 15, 17, 9, 16, 17,
+    16, 18, 16, 15, 19, 19, 15, 20, 15, 13, 20, 19, 20, 21, 13, 14,
+    22, 20, 13, 22, 21, 20, 23, 20, 22, 23, 23, 22, 14, 21, 23, 24,
+    23, 14, 25, 26, 17, 27, 26, 27, 28, 28, 29, 30, 28, 27, 29, 30,
+    29, 31, 29, 32, 31, 29, 33, 32, 33, 34, 32, 27, 33, 29, 27, 35,
+    33, 35, 27, 36, 35, 36, 37, 35, 38, 33, 33, 38, 34, 39, 35, 37,
+    35, 39, 38, 39, 37, 40, 1, 39, 40, 1, 40, 4, 4, 40, 41, 4,
+    41, 8, 8, 41, 42, 8, 42, 11, 41, 43, 42, 41, 44, 43, 42, 43,
+    45, 11, 42, 46, 42, 45, 46, 11, 46, 14, 25, 46, 45, 25, 14, 46,
+    37, 36, 47, 37, 47, 44, 40, 37, 44, 40, 44, 41, 44, 47, 48, 44,
+    48, 43, 43, 48, 49, 43, 49, 45, 27, 17, 18, 27, 18, 36, 36, 18,
+    50, 36, 50, 47, 18, 19, 50, 18, 16, 19, 50, 19, 21, 47, 50, 51,
+    50, 21, 51, 47, 51, 48, 51, 21, 24, 48, 51, 52, 51, 24, 52, 48,
+    52, 49, 52, 45, 49, 52, 25, 45, 24, 25, 52, 24, 23, 25,
+];
+
+function bake(pivot, positions, index) {
+  return Object.freeze({
+    pivot: Object.freeze(pivot),
+    positions: new Float32Array(positions.flat()),
+    index: Object.freeze(index),
+  });
 }
-
-// Two closed fingers in front: each is a long flat triangular wedge starting
-// flush on the palm's knuckle edge and converging to the centreline, where the
-// two wedges meet and the tips touch. They droop to y = -0.0498 m in the
-// anatomical frame so they rest on the floor when the palm is flat at the
-// physical hand height (handPos.y = 0.05).
-const pinkie = buildWedge(
-  [-0.02275, -0.0010, -0.0300],
-  [
-    [-0.0004, -0.0120, -0.0300], // inner bottom (on the centreline seam)
-    [-0.0004, 0.0100, -0.0300],  // inner top
-    [-0.0440, 0.0072, -0.0300],  // outer top
-    [-0.0440, -0.0120, -0.0300], // outer bottom
-  ],
-  [-0.0004, -0.0498, -0.1280],
-);
-
-const indexFinger = buildWedge(
-  [0.02275, -0.0010, -0.0300],
-  [
-    [0.0004, -0.0120, -0.0300],
-    [0.0440, -0.0120, -0.0300],
-    [0.0440, 0.0072, -0.0300],
-    [0.0004, 0.0100, -0.0300],
-  ],
-  [0.0004, -0.0498, -0.1310],
-);
-
-// One lateral triangular thumb on the medial (+x) side of the palm: its flat
-// root is buried in the side of the palm and a single tip sticks out and a
-// little forward. It stays clearly above the floor when the palm is flat.
-const thumb = buildWedge(
-  [0.0350, 0.0000, 0.0040],
-  [
-    [0.0310, -0.0095, -0.0160], // front bottom
-    [0.0335, 0.0075, -0.0160],  // front top
-    [0.0320, 0.0085, 0.0180],   // back top
-    [0.0300, -0.0095, 0.0180],  // back bottom
-  ],
-  [0.0800, -0.0060, -0.0230],
-);
-
-const palm = buildPalm();
 
 export const HAND_PIECES = Object.freeze({
-  palm,
-  pinkie,
-  index: indexFinger,
-  thumb,
+  palm: bake([0, 0, 0], PALM_POSITIONS, PALM_INDEX),
+  pinkie: bake([-0.053855, 0.020447, -0.02218], PINKIE_POSITIONS, PINKIE_INDEX),
+  index: bake(PIVOT_INDEX, INDEX_POSITIONS, INDEX_INDEX),
+  thumb: bake([0.024428, -0.020931, 0.042896], THUMB_POSITIONS, THUMB_INDEX),
 });

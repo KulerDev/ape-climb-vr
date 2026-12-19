@@ -6,7 +6,7 @@ import {
   GorillaModel, SHOULDERS, WRIST_LOCAL, WRIST_ANAT, ARM_SEGMENTS, SIDES, HAND_TURN,
   FUR_COLOR, HAND_COLOR, gripQuatForHandFrame,
 } from '../src/model.js';
-import { HAND_WRIST, PALM_FRONT, HAND_PIECES, superellipsePoint } from '../src/handData.js';
+import { HAND_WRIST, HAND_PIECES } from '../src/handData.js';
 import { buildWorld } from '../src/map.js';
 
 const V = (x, y, z) => new Vector3(x, y, z);
@@ -123,6 +123,18 @@ function canonicalVerts(rig, side, name) {
     out.push(V().fromBufferAttribute(pos, i).add(off));
   }
   return out;
+}
+
+function boundsOf(points) {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (const p of points) {
+    for (let c = 0; c < 3; c++) {
+      min[c] = Math.min(min[c], p.getComponent(c));
+      max[c] = Math.max(max[c], p.getComponent(c));
+    }
+  }
+  return { min, max };
 }
 
 function assertMirrored(leftVerts, rightVerts, label) {
@@ -367,7 +379,7 @@ test('hands are turned inward by HAND_TURN in the rig (palm-down, grip and forwa
     assert.ok(WRIST_LOCAL[side].clone().dot(f.wrist) > 0.02, `${side} wrist point lies on the wrist side`);
     // the hand parts sit where the turned rig says
     const handPos = m.arms[side].handPos;
-    assert.ok(worldOffset(f.rig.getObjectByName(`thumb-pivot-${side}`), handPos).dot(f.thumbAxis) > 0.025, `${side} thumb root sits on the thumb side`);
+    assert.ok(worldOffset(f.rig.getObjectByName(`thumb-pivot-${side}`), handPos).dot(f.thumbAxis) > 0.02, `${side} thumb root sits on the thumb side`);
     assert.ok(worldOffset(f.rig.getObjectByName(`thumb-${side}`), handPos).dot(f.thumbAxis) > 0.02, `${side} thumb mesh sits on the thumb side`);
     for (let i = 0; i < 2; i++) {
       assert.ok(worldOffset(f.rig.getObjectByName(`finger-pivot-${side}-${i}`), handPos).dot(f.knuckles) > 0.02, `${side} finger ${i} root sits at the knuckle line`);
@@ -423,11 +435,11 @@ test('hands are turned inward by HAND_TURN in the rig (palm-down, grip and forwa
     assert.ok(f.wrist.dot(V(0, 0, 1)) > 0.9, `${side} wrist points back toward the arm`);
     const handPos = m.arms[side].handPos;
     const thumbBase = worldOffset(f.rig.getObjectByName(`thumb-pivot-${side}`), handPos);
-    assert.ok(thumbBase.dot(f.thumbAxis) > 0.025 && thumbBase.y > 0, `${side} thumb sits on the inner/upper side of the palm`);
+    assert.ok(thumbBase.dot(f.thumbAxis) > 0.02 && thumbBase.y > 0, `${side} thumb sits on the inner/upper side of the palm`);
   }
 });
 
-test('each hand is an explicit low-poly fur hand: flat trapezoid palm, two converging triangular fingers, one lateral triangular thumb', () => {
+test('each hand is the reference gorilla hand adapted to the wrist: palm block, two thick curled fingers, one heavy thumb', () => {
   const p = new GorillaPlayer(buildWorld());
   const m = new GorillaModel();
   // palm-down anatomical pose (rig frame = world), so rig-local axes read
@@ -439,6 +451,13 @@ test('each hand is an explicit low-poly fur hand: flat trapezoid palm, two conve
   p.teleport(V(0, 1.6, 4), 0);
   m.update(p);
   m.root.updateMatrixWorld(true);
+
+  // triangle / unique-vertex counts of the adapted reference pieces
+  const pieces = { palm: 111, pinkie: 72, index: 81, thumb: 90 };
+  const verts = { palm: 85, pinkie: 41, index: 46, thumb: 53 };
+  const meshName = (side, name) => (name === 'palm' ? `palm-${side}` : name === 'thumb' ? `thumb-${side}` : `finger-${side}-${name === 'pinkie' ? 0 : 1}`);
+  const SEG = HAND_WRIST.segments;
+
   for (const side of SIDES) {
     const a = m.arms[side];
     const rig = a.rig;
@@ -456,24 +475,112 @@ test('each hand is an explicit low-poly fur hand: flat trapezoid palm, two conve
       `palm-${side}`, `finger-pivot-${side}-0`, `finger-pivot-${side}-1`, `thumb-pivot-${side}`,
     ], `${side} hand is palm + two finger pivots + thumb pivot`);
     assert.ok(!rig.getObjectByName(`cuff-${side}`), `${side} no separate cuff at the wrist`);
-    for (let i = 0; i < 2; i++) {
-      const pivot = rig.getObjectByName(`finger-pivot-${side}-${i}`);
+
+    // ---- the adapted reference data and the explicit triangle meshes ----
+    for (const [name, tris] of Object.entries(pieces)) {
+      const piece = HAND_PIECES[name];
+      assert.equal(piece.index.length, tris * 3, `${name} data is ${tris} triangles`);
+      assert.equal(piece.positions.length / 3, verts[name], `${name} data has ${verts[name]} unique vertices`);
+      const mesh = rig.getObjectByName(meshName(side, name));
+      assert.ok(mesh && mesh.isMesh, `${side} ${name} mesh exists`);
+      assert.equal(mesh.material, m.furMat, `${side} ${name} uses the shared fur material`);
+      const geo = mesh.geometry;
+      assert.equal(geo.index, null, `${side} ${name} is explicit unindexed triangles`);
+      assert.equal(geo.attributes.position.count, tris * 3, `${side} ${name} bakes every triangle corner`);
+      const pos = geo.attributes.position;
+      const nrm = geo.attributes.normal;
+      const uv = geo.attributes.uv;
+      assert.ok(pos && nrm && uv && uv.count === pos.count, `${side} ${name} carries explicit position, normal and uv attributes`);
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z), `${side} ${name} positions are finite`);
+        const len = Math.hypot(nrm.getX(i), nrm.getY(i), nrm.getZ(i));
+        assert.ok(Math.abs(len - 1) < 1e-3, `${side} ${name} normals are unit length (${len})`);
+        assert.ok(Number.isFinite(uv.getX(i)) && Number.isFinite(uv.getY(i)), `${side} ${name} UVs are finite`);
+        assert.ok(uv.getX(i) > -1e-3 && uv.getX(i) < 1.001, `${side} ${name} fur U wraps around the limb axis`);
+        assert.ok(uv.getY(i) > 0.5 && uv.getY(i) < 4, `${side} ${name} fur V follows the arm strand phase (${uv.getY(i)})`);
+      }
+      let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+      for (let i = 0; i < pos.count; i++) {
+        uMin = Math.min(uMin, uv.getX(i)); uMax = Math.max(uMax, uv.getX(i));
+        vMin = Math.min(vMin, uv.getY(i)); vMax = Math.max(vMax, uv.getY(i));
+      }
+      assert.ok(uMax - uMin > 0.04 && vMax - vMin > 0.01, `${side} ${name} UVs cover the fur texture`);
+      // flat shading: all three corner normals of each triangle are identical
+      // (the palm's 36 seam-ring vertices carry welded normals shared with
+      // the forearm's last ring instead; see the seam test)
+      if (name !== 'palm') {
+        for (let t = 0; t < nrm.count; t += 3) {
+          const n0 = V().fromBufferAttribute(nrm, t);
+          const n1 = V().fromBufferAttribute(nrm, t + 1);
+          const n2 = V().fromBufferAttribute(nrm, t + 2);
+          assert.ok(n0.distanceTo(n1) < 1e-9 && n0.distanceTo(n2) < 1e-9, `${side} ${name} faces are flat-shaded`);
+        }
+      }
+    }
+
+    // ---- palm base ring: the round forearm hoop on the wrist plane ----
+    const palmData = HAND_PIECES.palm.positions;
+    assert.ok(Math.abs(HAND_WRIST.halfWidth - HAND_WRIST.halfHeight) < 1e-9, 'palm base ring is circular');
+    assert.ok(Math.abs(HAND_WRIST.exponent - 2) < 1e-9, 'palm base ring is a circle, not a superellipse');
+    for (let k = 0; k < SEG; k++) {
+      const x = palmData[k * 3], y = palmData[k * 3 + 1], z = palmData[k * 3 + 2];
+      assert.ok(Math.abs(Math.hypot(x, y - HAND_WRIST.centerY) - HAND_WRIST.halfWidth) < 1e-5, `palm base ring vertex ${k} is the forearm hoop`);
+      assert.ok(Math.abs(z - HAND_WRIST.z) < 1e-6, `palm base ring vertex ${k} lies on the wrist plane`);
+      const th = Math.atan2(y - HAND_WRIST.centerY, x);
+      const expect = (k / SEG) * Math.PI * 2;
+      const dth = Math.abs(((th - expect + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+      assert.ok(dth < 1e-3, `palm base ring vertex ${k} is ordered counter-clockwise from +X`);
+    }
+    // the reference palm is a chunky block: deep, tall and wide, not a flat plate
+    const palmVerts = canonicalVerts(rig, side, `palm-${side}`);
+    const pb = boundsOf(palmVerts);
+    assert.ok(pb.max[0] - pb.min[0] > 0.09, `${side} palm block is wide (${(pb.max[0] - pb.min[0]).toFixed(3)} m)`);
+    assert.ok(pb.max[1] - pb.min[1] > 0.07, `${side} palm block has height (${(pb.max[1] - pb.min[1]).toFixed(3)} m)`);
+    assert.ok(pb.max[2] - pb.min[2] > 0.11, `${side} palm reaches from the wrist to the knuckles (${(pb.max[2] - pb.min[2]).toFixed(3)} m)`);
+    assert.ok(pb.max[2] > HAND_WRIST.z - 1e-3, `${side} palm continues back over the wrist`);
+    assert.ok(pb.min[2] < -0.01, `${side} palm reaches forward past the wrist`);
+
+    // ---- two thick fingers on knuckle pivots, curled down to the floor ----
+    const pivotPinkie = rig.getObjectByName(`finger-pivot-${side}-0`);
+    const pivotIndex = rig.getObjectByName(`finger-pivot-${side}-1`);
+    for (const [i, pivot, piece] of [[0, pivotPinkie, 'pinkie'], [1, pivotIndex, 'index']]) {
       const finger = rig.getObjectByName(`finger-${side}-${i}`);
       assert.ok(pivot && pivot.isGroup && finger && finger.isMesh, `${side} finger ${i} is a pivot + mesh`);
       assert.ok(pivot.children.includes(finger), `${side} finger ${i} mesh hangs from its pivot`);
       assert.ok(Math.abs(pivot.rotation.x) < 1e-12 && Math.abs(pivot.rotation.y) < 1e-12 && Math.abs(pivot.rotation.z) < 1e-12,
         `${side} finger ${i} pivot is unbent at rest (finger bending is a later stage)`);
-      assert.ok(Math.abs(pivot.position.z - HAND_PIECES.pinkie.pivot[2]) < 1e-9, `${side} finger ${i} pivots at the knuckle line`);
-      if (i === 0) assert.ok(pivot.position.x * medial < -0.012, `${side} finger 0 is the lateral finger`);
-      else assert.ok(pivot.position.x * medial > 0.012, `${side} finger 1 is the medial (thumb-side) finger`);
+      const data = HAND_PIECES[piece].pivot;
+      assert.ok(Math.abs(pivot.position.x - medial * data[0]) < 1e-12
+        && Math.abs(pivot.position.y - data[1]) < 1e-12
+        && Math.abs(pivot.position.z - data[2]) < 1e-12, `${side} finger ${i} hangs from the reference knuckle joint`);
+      const fv = canonicalVerts(rig, side, `finger-${side}-${i}`);
+      const fb = boundsOf(fv);
+      // the adapted rest pose curls both fingertips onto the floor
+      assert.ok(Math.abs(fb.min[1] + 0.0498) < 2e-4, `${side} finger ${i} tip drops to y = -0.0498 (${fb.min[1].toFixed(4)})`);
+      assert.ok(fb.min[2] < -0.085, `${side} finger ${i} reaches forward past the palm (${fb.min[2].toFixed(3)} m)`);
+      assert.ok(fb.max[2] > -0.03, `${side} finger ${i} root reaches back into the palm (${fb.max[2].toFixed(3)} m)`);
+      assert.ok(fb.max[0] - fb.min[0] > 0.045, `${side} finger ${i} is thick (${(fb.max[0] - fb.min[0]).toFixed(3)} m)`);
     }
+    // finger 0 is the lateral one and finger 1 the medial one, side by side
+    assert.ok(pivotPinkie.position.x * medial < pivotIndex.position.x * medial, `${side} finger 0 sits on the lateral side of finger 1`);
+    assert.ok((pivotIndex.position.x - pivotPinkie.position.x) * medial > 0.04, `${side} the two knuckles are a finger apart`);
+
+    // ---- one heavy thumb on the medial side ----
     const thumbPivot = rig.getObjectByName(`thumb-pivot-${side}`);
     const thumb = rig.getObjectByName(`thumb-${side}`);
     assert.ok(thumbPivot && thumbPivot.isGroup && thumb && thumb.isMesh, `${side} thumb is a pivot + mesh`);
     assert.ok(thumbPivot.children.includes(thumb), `${side} thumb mesh hangs from its pivot`);
     assert.ok(Math.abs(thumbPivot.rotation.x) < 1e-12 && Math.abs(thumbPivot.rotation.y) < 1e-12 && Math.abs(thumbPivot.rotation.z) < 1e-12, `${side} thumb pivot is unbent at rest`);
-    assert.ok(thumbPivot.position.x * medial > 0.025, `${side} thumb starts on the medial side`);
-    assert.ok(thumbPivot.position.z > -0.01 && thumbPivot.position.z < 0.02, `${side} thumb root sits beside the palm`);
+    assert.ok(thumbPivot.position.x * medial > 0.02, `${side} thumb starts on the medial side`);
+    assert.ok(thumbPivot.position.z > 0.02 && thumbPivot.position.z < 0.06, `${side} thumb root sits beside the wrist end of the palm`);
+    const tv = canonicalVerts(rig, side, `thumb-${side}`);
+    const tb = boundsOf(tv);
+    const thumbMedial = Math.max(tb.max[0] * medial, tb.min[0] * medial);
+    assert.ok(thumbMedial > 0.05, `${side} thumb is a heavy mass on the medial side (${thumbMedial.toFixed(3)} m)`);
+    assert.ok(tb.max[0] - tb.min[0] > 0.06, `${side} thumb is thick (${(tb.max[0] - tb.min[0]).toFixed(3)} m)`);
+    assert.ok(tb.min[1] > -0.0498 + 0.0015, `${side} thumb hangs just above the fingertips (${tb.min[1].toFixed(4)} m)`);
+    assert.ok(tb.max[1] > 0.02, `${side} thumb reaches up the side of the palm (${tb.max[1].toFixed(3)} m)`);
 
     // ---- materials: one fur material and UV scale for arm and hand ----
     assert.equal(a.mesh.material, m.furMat, `${side} arm uses the fur material`);
@@ -481,127 +588,8 @@ test('each hand is an explicit low-poly fur hand: flat trapezoid palm, two conve
     assert.equal(m.furMat.side, DoubleSide, `${side} fur material is double-sided so the palm surface never culls`);
     assert.equal(m.handMat, m.furMat, `${side} there is no separate hand material`);
     assert.equal(HAND_COLOR, FUR_COLOR, 'the hand colour alias equals the arm fur colour');
-    const handMeshes = [palm, thumb, rig.getObjectByName(`finger-${side}-0`), rig.getObjectByName(`finger-${side}-1`)];
-    for (const mesh of handMeshes) {
-      assert.equal(mesh.material, m.furMat, `${side} ${mesh.name} uses the same fur material as the arm`);
-      const geo = mesh.geometry;
-      assert.equal(geo.index, null, `${side} ${mesh.name} is explicit unindexed triangles (BufferGeometry)`);
-      const pos = geo.attributes.position;
-      const nrm = geo.attributes.normal;
-      const uv = geo.attributes.uv;
-      assert.ok(pos && nrm && uv && pos.count % 3 === 0 && uv.count === pos.count, `${side} ${mesh.name} carries explicit position, normal and uv attributes`);
-      for (let i = 0; i < pos.count; i++) {
-        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-        assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z), `${side} ${mesh.name} positions are finite`);
-        const len = Math.hypot(nrm.getX(i), nrm.getY(i), nrm.getZ(i));
-        assert.ok(Math.abs(len - 1) < 1e-3, `${side} ${mesh.name} normals are unit length (${len})`);
-        assert.ok(Number.isFinite(uv.getX(i)) && Number.isFinite(uv.getY(i)), `${side} ${mesh.name} UVs are finite`);
-        assert.ok(uv.getX(i) > -1e-3 && uv.getX(i) < 1.001, `${side} ${mesh.name} fur U wraps around the limb axis`);
-        assert.ok(uv.getY(i) > 0.5 && uv.getY(i) < 4, `${side} ${mesh.name} fur V follows the arm strand phase (${uv.getY(i)})`);
-      }
-      let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
-      for (let i = 0; i < pos.count; i++) {
-        uMin = Math.min(uMin, uv.getX(i)); uMax = Math.max(uMax, uv.getX(i));
-        vMin = Math.min(vMin, uv.getY(i)); vMax = Math.max(vMax, uv.getY(i));
-      }
-      assert.ok(uMax - uMin > 0.04 && vMax - vMin > 0.01, `${side} ${mesh.name} UVs cover the fur texture`);
-    }
-
-    // ---- palm: explicit flat trapezoid that starts as the forearm ring ----
-    const seam = HAND_PIECES.palm;
-    const SEG = HAND_WRIST.segments;
-    assert.equal(seam.positions.length / 3, SEG * 2 + 1, 'palm data is two explicit rings plus a front centre');
-    assert.equal(seam.index.length / 3, SEG * 2 + SEG, 'palm data is side trapezoids + a flat front cap');
-    for (let k = 0; k < SEG; k++) {
-      const x = seam.positions[k * 3], y = seam.positions[k * 3 + 1], z = seam.positions[k * 3 + 2];
-      assert.ok(Math.abs(Math.hypot(x, y - HAND_WRIST.centerY) - HAND_WRIST.halfWidth) < 1e-6, `palm base ring vertex ${k} is the forearm hoop`);
-      assert.ok(Math.abs(z - HAND_WRIST.z) < 1e-6, `palm base ring vertex ${k} lies on the wrist plane`);
-    }
-    for (let k = 0; k < SEG; k++) {
-      const th = (k / SEG) * Math.PI * 2;
-      const [dx, dy] = superellipsePoint(PALM_FRONT.halfWidth, PALM_FRONT.halfHeight, PALM_FRONT.exponent, th);
-      const o = (SEG + k) * 3;
-      assert.ok(Math.abs(seam.positions[o] - dx) < 1e-6 && Math.abs(seam.positions[o + 1] - (PALM_FRONT.centerY + dy)) < 1e-6,
-        `palm front ring vertex ${k} lies on the knuckle superellipse`);
-      assert.ok(Math.abs(seam.positions[o + 2] - PALM_FRONT.z) < 1e-6, `palm front ring vertex ${k} lies on the knuckle plane`);
-    }
-    assert.ok(PALM_FRONT.halfWidth > HAND_WRIST.halfWidth + 0.008, 'palm trapezoid widens toward the knuckles');
-    assert.ok(PALM_FRONT.halfHeight < HAND_WRIST.halfHeight * 0.5, 'palm trapezoid flattens toward the knuckles');
-    assert.ok(PALM_FRONT.z < HAND_WRIST.z - 0.1, 'palm continues forward from the forearm');
-    const geo = palm.geometry;
-    geo.computeBoundingBox();
-    const size = geo.boundingBox.getSize(new Vector3());
-    assert.ok(size.x > 0.085 && size.x < 0.10, `${side} palm is hand-sized and wide at the knuckles (${size.x.toFixed(3)} m)`);
-    assert.ok(size.y > 0.060 && size.y < 0.075, `${side} palm base matches the forearm thickness (${size.y.toFixed(3)} m)`);
-    assert.ok(size.z > 0.12 && size.z < 0.14, `${side} palm spans from forearm end to knuckles (${size.z.toFixed(3)} m)`);
-    assert.equal(palm.geometry.attributes.position.count / 3, 108, 'palm is just 108 flat triangles');
-
-    // ---- two explicit triangular fingers converging to closed tips ----
-    for (let i = 0; i < 2; i++) {
-      const piece = i === 0 ? HAND_PIECES.pinkie : HAND_PIECES.index;
-      assert.equal(piece.positions.length / 3, 5, `finger ${i} is a 4-corner root + one tip (explicit vertices)`);
-      assert.equal(piece.index.length / 3, 6, `finger ${i} is a 6-triangle triangular wedge`);
-      const abs = [];
-      for (let v = 0; v < piece.positions.length; v += 3) {
-        abs.push([piece.positions[v] + piece.pivot[0], piece.positions[v + 1] + piece.pivot[1], piece.positions[v + 2] + piece.pivot[2]]);
-      }
-      const apex = abs[4];
-      const root = abs.slice(0, 4);
-      assert.ok(Math.abs(apex[1] + 0.0498) < 1e-6, `finger ${i} tip drops to y = -0.0498`);
-      assert.ok(apex[2] < -0.12, `finger ${i} reaches forward past the palm`);
-      for (const c of root) {
-        assert.ok(Math.abs(c[2] - PALM_FRONT.z) < 1e-6, `finger ${i} root sits flush on the palm knuckle edge`);
-        assert.ok(c[1] > -0.013 && c[1] < 0.011, `finger ${i} root matches the palm front thickness`);
-      }
-      const rootWidth = Math.max(...root.map((c) => c[0])) - Math.min(...root.map((c) => c[0]));
-      assert.ok(rootWidth > 0.04, `finger ${i} spans half the knuckle width (${rootWidth.toFixed(3)} m)`);
-      const innerEdge = Math.min(...root.map((c) => Math.abs(c[0])));
-      assert.ok(innerEdge < 0.001, `finger ${i} root meets the other finger on the centreline (${innerEdge})`);
-      assert.ok(Math.abs(apex[0]) < 0.001, `finger ${i} converges onto the centreline (${apex[0]})`);
-      const finger = rig.getObjectByName(`finger-${side}-${i}`);
-      assert.equal(finger.geometry.attributes.position.count, 18, `finger ${i} is 6 explicit flat triangles (18 vertices)`);
-      // flat shaded: all three corner normals of each triangle are identical
-      const nrm = finger.geometry.attributes.normal;
-      for (let t = 0; t < nrm.count; t += 3) {
-        const a0 = V().fromBufferAttribute(nrm, t);
-        const a1 = V().fromBufferAttribute(nrm, t + 1);
-        const a2 = V().fromBufferAttribute(nrm, t + 2);
-        assert.ok(a0.distanceTo(a1) < 1e-9 && a0.distanceTo(a2) < 1e-9, `${side} finger ${i} faces are flat-shaded`);
-      }
-    }
-    // closed fingers: the two tips nearly touch in front
-    const tip0 = HAND_PIECES.pinkie.positions;
-    const tip1 = HAND_PIECES.index.positions;
-    const apex0 = V(tip0[12] + HAND_PIECES.pinkie.pivot[0], tip0[13] + HAND_PIECES.pinkie.pivot[1], tip0[14] + HAND_PIECES.pinkie.pivot[2]);
-    const apex1 = V(tip1[12] + HAND_PIECES.index.pivot[0], tip1[13] + HAND_PIECES.index.pivot[1], tip1[14] + HAND_PIECES.index.pivot[2]);
-    assert.ok(Math.abs(apex1.x - apex0.x) < 0.002 && Math.abs(apex1.z - apex0.z) < 0.006 && Math.abs(apex1.y - apex0.y) < 0.001,
-      'closed fingers: the two tips converge on the centreline and nearly touch');
-
-    // ---- one lateral triangular thumb wedge on the medial side ----
-    const tp = HAND_PIECES.thumb;
-    assert.equal(tp.positions.length / 3, 5, 'thumb is a 4-corner root + one tip (explicit vertices)');
-    assert.equal(tp.index.length / 3, 6, 'thumb is a 6-triangle triangular wedge');
-    const tabs = [];
-    for (let v = 0; v < tp.positions.length; v += 3) {
-      tabs.push([tp.positions[v] + tp.pivot[0], tp.positions[v + 1] + tp.pivot[1], tp.positions[v + 2] + tp.pivot[2]]);
-    }
-    const tApex = tabs[4];
-    assert.ok(tApex[0] > PALM_FRONT.halfWidth + 0.03, `thumb sticks out sideways from the palm (${tApex[0].toFixed(3)} m)`);
-    assert.ok(tabs.slice(0, 4).every((c) => c[0] < PALM_FRONT.halfWidth - 0.005), 'thumb root is buried in the palm side');
-    assert.ok(Math.abs(tApex[1]) < 0.012 && tabs.slice(0, 4).every((c) => Math.abs(c[1]) < 0.012), 'thumb is a flat lateral wedge');
-    const tb = thumb.geometry.boundingBox;
-    const tsize = tb.getSize(Vector3.prototype.isVector3 ? new Vector3() : new Vector3());
-    assert.ok(tsize.x > 0.045 && tsize.x < 0.055, `${side} thumb is a hand-sized lateral triangle (${tsize.x.toFixed(3)} m)`);
-    assert.ok(tsize.y < 0.025, `${side} thumb is thin like a triangular fin (${tsize.y.toFixed(3)} m)`);
-    assert.ok(tsize.z > 0.03 && tsize.z < 0.05, `${side} thumb root runs along the side of the palm`);
-    assert.equal(thumb.geometry.attributes.position.count, 18, 'thumb is 6 explicit flat triangles (18 vertices)');
-    const tnrm = thumb.geometry.attributes.normal;
-    for (let t = 0; t < tnrm.count; t += 3) {
-      const n0 = V().fromBufferAttribute(tnrm, t);
-      const n1 = V().fromBufferAttribute(tnrm, t + 1);
-      assert.ok(n0.distanceTo(n1) < 1e-9, `${side} thumb faces are flat-shaded`);
-    }
   }
+
   // left and right hands are exact mirror copies
   const lr = m.arms.left.rig;
   const rr = m.arms.right.rig;
