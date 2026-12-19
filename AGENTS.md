@@ -113,19 +113,29 @@ agents normally verify only with the Node tests and a local browser preview.
   a slow lowpass, sub bass (sine + triangle + octave-below sine), glass
   bell (decaying sine partials + tine noise), felt piano (additive partials
   + hammer tick), music-box pluck arpeggio (8ths; 16th shimmer in fuller
-  cycles), soft heartbeat kick + noise shaker, slow band-passed wind swells
-  and a synthetic stereo convolution room (2.8 s IR) + dotted-eighth echo.
-  `buildEvents()` expands `CYCLES`/`THEMES`/`CHORDS` into ~1440 sorted
-  events scheduled with a 1.6 s lookahead, the same re-anchor rule, and
+  cycles), soft heartbeat kick + noise shaker, slow band-passed wind swells,
+  a compact algorithmic stereo room (pre-delayed bank of four damped feedback
+  delays + two allpass diffusers per side; replaced the CPU-heavy 2.8 s
+  convolution reverb) + dotted-eighth echo. `buildEvents()` expands
+  `CYCLES`/`THEMES`/`CHORDS` into ~1440 sorted events scheduled with a 1.6 s
+  lookahead, the same re-anchor rule, and
   `if (i >= EVENTS.length) { i = 0; base += TOTAL; }` for the loop.
   `start()` is idempotent, creates the context lazily on the first user
-  gesture/key or VR entry, always calls `kick()` (`ctx.resume()`) when
-  suspended, and schedules notes only while `ctx.state === 'running'`;
-  `stop()` fades the master over 0.7 s, clears timers and disconnects the
-  buses after 1.1 s. `src/main.js` calls `wakeAudio()` on
-  `pointerdown`/`keydown`/`touchend`, before/after `requestSession`,
-  resumes in `xrFrame`, and calls `stop()` when the XR session ends.
-  `?map=test` has no hub music.
+  gesture/key or VR entry with `latencyHint: 'playback'` (larger,
+  glitch-resistant buffer), always calls `kick()` (`ctx.resume()`) when
+  suspended, and schedules notes only while `ctx.state === 'running'`; after
+  a clock jump the re-anchor places the next event 0.25 s ahead and eases the
+  master back in (50 ms down, 0.6 s up) so a restart never pops; `stop()`
+  fades the master over 0.7 s, clears timers and after 1.1 s disconnects the
+  buses, master and reverb feedback loops. `src/main.js` calls `wakeAudio()`
+  on `pointerdown`/`keydown`/`touchend`, before/after `requestSession`, on
+  XR controller `select`/`selectstart`/`squeeze` (fresh user gesture inside
+  VR), resumes in `xrFrame`, and calls `stop()` when the XR session ends;
+  its hand-touch tap buffer has a 2 ms fade-in and uses an `'interactive'`
+  context. The soundtrack is hub-only; **future requirement:** when other
+  locations are added, the music must change to a matching atmospheric
+  variation on travel (nothing to switch yet — `?map=test` simply has no
+  music).
 - `?map=test` loads the old obstacle course from `src/map.js`. `src/main.js`
   selects the world, skips building box meshes for hub collision boxes,
   forwards canvas `pointerdown` to `hub.pointer(clientX, clientY, camera)`,
@@ -544,9 +554,9 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
   ±0.52 m wide up to ~1.0 m, apex ~1.32 m. `src/main.js` only adds `hub` to
   `window.__game` for debugging. Board top page now lists 8 lines (the board
   tightens spacing to 8 px when there are more than 7): `NEW HUB TUNE: DAWN,
-  REARRANGED` first, the reference-hand note `NEW HANDS FROM REFERENCE MODEL`
-  last, and the old floor/wood notes merged into `WOOD FLOOR/WALL, ENDS AT
-  ARCH`.
+  REARRANGED`, `HUB MUSIC SMOOTHER, LIGHTER`, the reference-hand note `NEW
+  HANDS FROM REFERENCE MODEL` last, and desk/PC merged into `DESK + CHAIR +
+  BIGGER WHITE PC`.
   Verified: `node --check`, `npm test` (27 pass after the hand rework),
   desktop browser preview (screenshots of desk/chair/PC, bay/board, front
   arch; board flips via ←/→, desktop click left/right, VR-hand-touch
@@ -594,6 +604,32 @@ npm run test:e2e   # Playwright + IWER emulated Quest; needs browsers installed
   with the new first line and unchanged room. Not auditioned by ear by the
   agent and not tested in an immersive headset session — owner should
   listen on Quest 3 and report mix/taste tweaks.
+- **Hub music glitch fix (current):** owner reported occasional sharp
+  roughness/crackle and music cutting off, and clarified that music must play
+  only in the hub and change atmospherically when travelling to another
+  location (future requirement). Quick fixes applied: replaced the 2.8 s
+  stereo `ConvolverNode` room with a cheap algorithmic stereo reverb
+  (pre-delay + 4 damped feedback delays + 2 allpass diffusers per side,
+  disposed on stop); music `AudioContext` now uses `latencyHint: 'playback'`
+  for a larger glitch-resistant buffer; dropped the faintest bell/piano
+  partials (non-soft bell 5 → 4 partials, piano 5 → 4); after a clock jump
+  the re-anchor schedules the next event 0.25 s ahead and eases master down
+  50 ms / up 0.6 s; `main.js` unlocks audio on XR controller
+  `select`/`selectstart`/`squeeze` (in case Quest Browser suspends audio in
+  VR without a DOM gesture) and the hand-touch tap buffer gets a 2 ms
+  fade-in (no start click) on an `'interactive'` context. Board top page now:
+  `NEW HUB TUNE: DAWN, REARRANGED`, `HUB MUSIC SMOOTHER, LIGHTER`, `DESK +
+  CHAIR + BIGGER WHITE PC` (merged to stay at 8 lines), etc. Verified:
+  `node --check`, `npm test` 27/27, fake Web Audio harness two loops (4567
+  sources, 0 problems, loop wrap +189.474 s, stop/restart/rapid toggles OK);
+  desktop browser preview (fresh load: no context before gesture; play RMS
+  0.084/peak 0.27; stop → RMS 0; restart RMS 0.083/peak 0.27; climax slice
+  RMS 0.120–0.122/peak 0.47–0.51, 0 clipped samples, bands sub ~42 / low
+  ~40 / mid 16–20 / hi 0.1–0.2; only benign favicon 404). Not auditioned on
+  Quest 3 — owner should confirm whether crackle/cut-offs are gone; if they
+  persist, the likely next step is a lower-polyphony arrangement or a
+  pre-rendered offline audio buffer, and the hub-only/adaptive-location music
+  requirement is logged for when other locations exist.
 - Known simplifications: fingers are static (no finger tracking, pivots
   unrotated); hand pieces are cut from one reference surface into
   palm / finger / thumb meshes that meet edge-to-edge at rest (rotating a
