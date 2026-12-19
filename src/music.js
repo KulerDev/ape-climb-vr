@@ -132,8 +132,8 @@ const EVENTS = buildEvents();
 const TOTAL = CYCLES.length * 4 * BAR;
 
 export function createHubMusic() {
-  let ctx = null, master = null, timer = null, resumeTimer = null, running = false, noiseBuf = null, irBuf = null;
-  let buses = null;
+  let ctx = null, master = null, timer = null, resumeTimer = null, running = false, noiseBuf = null;
+  let buses = null, graphDispose = null;
   let i = 0, base = 0;
   const midi = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
@@ -143,21 +143,63 @@ export function createHubMusic() {
     for (let n = 0; n < d.length; n++) d[n] = Math.random() * 2 - 1;
   }
 
-  // synthetic stereo room: decaying, darkened noise with a short pre-delay
-  function makeIR() {
-    const sr = ctx.sampleRate, len = Math.floor(sr * 2.8), buf = ctx.createBuffer(2, len, sr);
-    const pre = Math.floor(sr * 0.018);
+  // compact algorithmic stereo room: a pre-delayed bank of four damped
+  // feedback delays plus two allpass diffusers per side. This replaces the
+  // heavy 2.8 s convolution reverb, which was the main CPU spike on Quest
+  // (crackle/dropouts); it is a tiny fraction of the cost and still gives a
+  // soft, dark hall tail.
+  function makeReverb() {
+    const input = ctx.createGain();
+    const output = ctx.createGain();
+    const pre = ctx.createDelay(0.1);
+    pre.delayTime.value = 0.018;
+    input.connect(pre);
+    const kill = [];
+    const merge = ctx.createChannelMerger(2);
+    const combTimes = [
+      [0.0297, 0.0371, 0.0411, 0.0437],
+      [0.0313, 0.0389, 0.0427, 0.0451],
+    ];
+    const apTimes = [
+      [0.0050, 0.0017],
+      [0.0056, 0.0019],
+    ];
     for (let ch = 0; ch < 2; ch++) {
-      const d = buf.getChannelData(ch);
-      let lp = 0;
-      for (let n = 0; n < len; n++) {
-        const t = n / len;
-        const env = Math.pow(1 - t, 2.4) * (n < pre ? n / pre : 1);
-        lp += 0.42 * (Math.random() * 2 - 1 - lp);
-        d[n] = lp * env;
+      const sum = ctx.createGain();
+      sum.gain.value = 0.25;
+      for (const dt of combTimes[ch]) {
+        const d = ctx.createDelay(0.2); d.delayTime.value = dt;
+        const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2600; lp.Q.value = 0.3;
+        const fb = ctx.createGain(); fb.gain.value = 0.82;
+        pre.connect(d);
+        d.connect(lp); lp.connect(fb); fb.connect(d);
+        d.connect(sum);
+        kill.push(fb);
       }
+      let tail = sum;
+      for (let k = 0; k < apTimes[ch].length; k++) {
+        const g = k ? 0.45 : 0.55;
+        const d = ctx.createDelay(0.05); d.delayTime.value = apTimes[ch][k];
+        const fb = ctx.createGain(); fb.gain.value = g;
+        const ff = ctx.createGain(); ff.gain.value = -g;
+        const out = ctx.createGain();
+        tail.connect(d);
+        d.connect(fb); fb.connect(d);
+        tail.connect(ff); ff.connect(out);
+        d.connect(out);
+        kill.push(fb);
+        tail = out;
+      }
+      tail.connect(merge, 0, ch);
     }
-    return buf;
+    merge.connect(output);
+    return {
+      input, output,
+      dispose() {
+        for (const g of kill) { try { g.gain.value = 0; } catch { /* ignore */ } }
+        for (const n of [input, pre, merge, output]) { try { n.disconnect(); } catch { /* ignore */ } }
+      },
+    };
   }
 
   function panTo(node, pan) {
@@ -243,7 +285,7 @@ export function createHubMusic() {
     g.gain.exponentialRampToValueAtTime(0.0001, t + ring);
     const partials = soft
       ? [[1, 1, 1], [2, 0.26, 0.6], [3, 0.08, 0.35]]
-      : [[1, 1, 1], [2, 0.4, 0.7], [3, 0.17, 0.42], [4.2, 0.09, 0.26], [6.3, 0.04, 0.16]];
+      : [[1, 1, 1], [2, 0.4, 0.7], [3, 0.17, 0.42], [4.2, 0.09, 0.26]];
     for (const [mul, amp, dec] of partials) {
       const ff = f * mul; if (ff > 8500) continue;
       const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = ff;
@@ -270,7 +312,7 @@ export function createHubMusic() {
     g.gain.setValueAtTime(0.0001, t);
     g.gain.linearRampToValueAtTime(peak, t + 0.006);
     g.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.35, end));
-    for (const [mul, amp] of [[1, 1], [2, 0.44], [3, 0.19], [4, 0.085], [5, 0.04]]) {
+    for (const [mul, amp] of [[1, 1], [2, 0.44], [3, 0.19], [4, 0.085]]) {
       const ff = f * mul * (1 + 0.0004 * mul * mul); if (ff > 6500) continue;
       const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = ff;
       const og = ctx.createGain();
@@ -356,10 +398,10 @@ export function createHubMusic() {
     master.gain.linearRampToValueAtTime(0.95, ctx.currentTime + 1.4);
     master.connect(lp); lp.connect(comp); comp.connect(ctx.destination);
 
-    if (!irBuf) irBuf = makeIR();
-    const conv = ctx.createConvolver(); conv.buffer = irBuf;
-    const wet = ctx.createGain(); wet.gain.value = 0.62;
-    conv.connect(wet); wet.connect(master);
+    const rev = makeReverb();
+    graphDispose = () => rev.dispose();
+    const wet = ctx.createGain(); wet.gain.value = 0.55;
+    rev.output.connect(wet); wet.connect(master);
 
     // dotted-eighth echo for bells and arps
     const dIn = ctx.createGain();
@@ -368,7 +410,7 @@ export function createHubMusic() {
     const dfb = ctx.createGain(); dfb.gain.value = 0.3;
     const dOut = ctx.createGain(); dOut.gain.value = 0.26;
     dIn.connect(dly); dly.connect(dlp); dlp.connect(dfb); dfb.connect(dly);
-    panTo(dlp, -0.22).connect(dOut); dOut.connect(master); dOut.connect(conv);
+    panTo(dlp, -0.22).connect(dOut); dOut.connect(master); dOut.connect(rev.input);
 
     const dry = ctx.createGain(); dry.gain.value = 1.0; dry.connect(master);
     function bus(dryAmt, revAmt, dlyAmt, filterFreq) {
@@ -379,7 +421,7 @@ export function createHubMusic() {
         g.connect(f); tail = f;
       }
       if (dryAmt) { const d = ctx.createGain(); d.gain.value = dryAmt; tail.connect(d); d.connect(dry); }
-      if (revAmt) { const r = ctx.createGain(); r.gain.value = revAmt; tail.connect(r); r.connect(conv); }
+      if (revAmt) { const r = ctx.createGain(); r.gain.value = revAmt; tail.connect(r); r.connect(rev.input); }
       if (dlyAmt) { const e = ctx.createGain(); e.gain.value = dlyAmt; tail.connect(e); e.connect(dIn); }
       return g;
     }
@@ -420,9 +462,20 @@ export function createHubMusic() {
   function pump() {
     if (!running || !ctx || ctx.state !== 'running') return;
     // if the audio clock jumped ahead (e.g. after an interruption), keep our
-    // place in the piece but re-anchor the loop start just ahead of "now"
+    // place in the piece, re-anchor the loop start just ahead of "now" and
+    // ease the master back in so the restart never pops or bursts abruptly
     if (i < EVENTS.length && base + EVENTS[i].t < ctx.currentTime - 0.35) {
-      base = ctx.currentTime + 0.08 - EVENTS[i].t;
+      const now = ctx.currentTime;
+      base = now + 0.25 - EVENTS[i].t;
+      if (master) {
+        try {
+          const g = master.gain;
+          g.cancelScheduledValues(now);
+          g.setValueAtTime(Math.max(0.0001, g.value), now);
+          g.linearRampToValueAtTime(0.0001, now + 0.05);
+          g.linearRampToValueAtTime(0.95, now + 0.6);
+        } catch { /* ignore */ }
+      }
     }
     const horizon = ctx.currentTime + 1.6;
     let guard = 0;
@@ -443,7 +496,9 @@ export function createHubMusic() {
     try {
       if (!ctx) {
         const AC = window.AudioContext || window.webkitAudioContext;
-        ctx = new AC({ latencyHint: 'interactive' });
+        // "playback" gives a larger, glitch-resistant audio buffer — music
+        // does not need the low latency of an interactive game sound
+        ctx = new AC({ latencyHint: 'playback' });
       }
     } catch { return; }
     kick();
@@ -475,7 +530,7 @@ export function createHubMusic() {
     clearInterval(timer); timer = null;
     clearInterval(resumeTimer); resumeTimer = null;
     if (ctx && master) {
-      const m = master, b = buses;
+      const m = master, b = buses, dispose = graphDispose;
       try {
         m.gain.cancelScheduledValues(ctx.currentTime);
         m.gain.setValueAtTime(m.gain.value, ctx.currentTime);
@@ -484,6 +539,7 @@ export function createHubMusic() {
       setTimeout(() => {
         try { m.disconnect(); } catch { /* ignore */ }
         if (b) for (const k in b) { try { b[k].disconnect(); } catch { /* ignore */ } }
+        if (dispose) { try { dispose(); } catch { /* ignore */ } }
       }, 1100);
     }
   }

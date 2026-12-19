@@ -29,6 +29,8 @@ if (USE_TEST_MAP) {
   scene.add(sun);
 } else {
   hub = setupHub(scene);
+  // Soundtrack belongs to the hub only. When more locations are added, the
+  // music should switch to a matching atmospheric variation on travel.
   music = createHubMusic();
 }
 
@@ -138,7 +140,8 @@ function tapSound(strength) {
   const len = Math.floor(audioCtx.sampleRate * 0.06);
   const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
   const d = buf.getChannelData(0);
-  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 4);
+  const atk = Math.max(1, Math.floor(audioCtx.sampleRate * 0.002)); // short fade-in: no start click
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 4) * Math.min(1, i / atk);
   const src = audioCtx.createBufferSource();
   src.buffer = buf;
   const f = audioCtx.createBiquadFilter();
@@ -204,7 +207,7 @@ function wakeAudio() {
 async function enterVR() {
   if (session) { session.end(); return; }
   wakeAudio();
-  if (!audioCtx) { try { audioCtx = new AudioContext(); } catch { audioCtx = null; } }
+  if (!audioCtx) { try { audioCtx = new AudioContext({ latencyHint: 'interactive' }); } catch { audioCtx = null; } }
   wakeAudio();
   let s;
   try {
@@ -222,6 +225,9 @@ async function enterVR() {
     if (music) music.stop();
   });
   s.addEventListener('inputsourceschange', refreshInputs);
+  // controller presses are a fresh user gesture inside VR: use them to
+  // re-unlock the soundtrack if the headset browser suspended audio
+  for (const ev of ['select', 'selectstart', 'squeeze']) s.addEventListener(ev, wakeAudio);
   await renderer.xr.setSession(s);
   session = s;
   wakeAudio(); // XR sessions can interrupt Web Audio; resume once the session owns the loop
