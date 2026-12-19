@@ -736,6 +736,7 @@ const CHANGELOG = [
       'CRATES + LAMP TIGHTENED',
       'IRREGULAR ARCH EXITS',
       'FLOOR/WALL TEX = WOOD',
+      'NEW HANDS FROM REFERENCE MODEL',
     ],
   },
   {
@@ -1315,7 +1316,8 @@ export function setupHub(scene) {
     drawText(bg, 'CHANGE LOG', 7, 6, '#2a1a08', 1);
     const counter = `${String(boardPage + 1).padStart(2, '0')}/${String(CHANGELOG.length).padStart(2, '0')}`;
     drawText(bg, counter, BW - 6 - textW(counter), 6, '#2a1a08', 1);
-    data.lines.forEach((line, n) => drawText(bg, line.slice(0, 31), 7, 21 + n * 10, n === 0 ? '#c8ffe9' : '#93e6cf', 1));
+    const step = data.lines.length > 7 ? 8 : 10;
+    data.lines.forEach((line, n) => drawText(bg, line.slice(0, 31), 7, 21 + n * step, n === 0 ? '#c8ffe9' : '#93e6cf', 1));
     drawText(bg, '< TAP: FLIP >', 7, 91, '#5fae9c', 1);
     const ver = 'BETA 0.0.1';
     drawText(bg, ver, BW - 7 - textW(ver), 91, '#f0c078', 1);
