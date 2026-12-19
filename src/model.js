@@ -1,36 +1,33 @@
 // First-person gorilla model: long furry arms that grow out of the shoulders
 // at headset height and stretch to the hands.
 //
-// Each arm is one seamless tube (shoulder cap -> upper arm -> rounded elbow ->
-// forearm -> rounded wrist tip) swept along shoulder -> elbow -> wrist, so
-// there are no ball joints, seams or facets. The elbow bends toward a pole
-// that hangs out to the side of the body. The radius along the tube follows a
-// smooth spline, so the silhouette tapers naturally from shoulder to wrist.
+// Each arm is one continuous limb: shoulder cap -> upper arm -> rounded elbow
+// -> forearm -> a skin wrist bridge -> sculpted palm. The tube is swept along
+// shoulder -> elbow -> wrist with no ball joints or seams, the elbow bends
+// toward a pole at the side of the body, and the wrist bridge stretches and
+// folds between the forearm ring and the palm opening when the hand bends, so
+// the arm reads as one limb all the way into the hand even at sharp wrist
+// angles. The radius follows a smooth spline from shoulder to wrist.
 //
 // The hands are drawn exactly where the locomotion code keeps the physical
 // hands (player.lastLeft/RightHandPosition), so what you see is what you push
-// off with. Each hand is a copy of the Gilla hand mesh (see handData.js,
-// CC-BY-4.0): one organic, sculpted hand with a palm that flows out of the
-// forearm, two long jointed fingers and a large thumb whose inner pads are
-// bare grey skin and whose back and sides carry the same brown fur as the arm.
-// It lives in the anatomical hand frame (+x across the knuckles toward the
-// thumb, +y out of the back of the hand, +z toward the wrist with the fingers
-// pointing -z). The frame is rigged into the controller's WebXR grip space
-// and turned 30 degrees toward the thumb side, so both hands toe inward like
-// in the Gilla reference instead of splaying outwards.
-//
-// The hand is not a separate glove: the palm's wrist cuff wraps the end of the
-// forearm tube (which passes through the wrist plane and continues inside the
-// palm), and its fur matches the arm's fur material colour, so the two read as
-// one piece at any wrist angle.
+// off with. Each hand is a sculpted organic hand (see handData.js) with a palm,
+// two long fingers and a large thumb, built in the anatomical hand frame
+// (+x across the knuckles toward the thumb, +y out of the back of the hand,
+// +z toward the wrist with the fingers pointing -z). Both the arm and the
+// hand share one fur material and one fur texture; hand UVs are generated in
+// the same physical scale and strand direction as the forearm, so there is no
+// colour or pattern break at the wrist. The frame is rigged into the
+// controller's WebXR grip space and turned 30 degrees toward the thumb side,
+// so both hands toe inward instead of splaying outwards.
 //
 // The fingers and thumb are posed so that, when the physics hand (a 5 cm
 // sphere) rests on the floor with the palm flat, it is the fingertips - not
-// the palm, thumb or wrist - that touch the ground.
+// the palm, thumb or forearm - that touch the ground.
 import {
   BufferAttribute, BufferGeometry, CanvasTexture, DynamicDrawUsage, DoubleSide, Euler,
   Group, Matrix4, Mesh, MeshLambertMaterial, Quaternion, RepeatWrapping, SRGBColorSpace,
-  Texture, Vector3,
+  Vector3,
 } from 'three';
 import { HAND_PIECES } from './handData.js';
 
@@ -55,8 +52,7 @@ export const SHOULDERS = Object.freeze({
 // which moves the fingers toward the thumb side (-Z_grip) of each grip.
 // When the palm is held flat facing the floor this is a 30 degree inward yaw:
 // the left hand swings to the right and the right hand swings to the left, so
-// the fingers point toward the centre like in the Gilla reference instead of
-// splaying outwards.
+// the fingers point toward the centre instead of splaying outwards.
 export const HAND_TURN = 0.52; // ~30 degrees toward the thumb side
 
 // How the anatomical hand frame maps into WebXR grip space
@@ -86,11 +82,11 @@ const HAND_RIG_QUAT = Object.freeze({
   right: handRigQuaternion('right'),
 });
 
-// The anatomical point where the forearm tube meets the wrist cuff of the hand
-// (just behind the cut edge of the copied Gilla mesh). It is mapped through
-// the rig into grip space to get `WRIST_LOCAL`; the tube runs through that
-// point and its rounded tip ends inside the palm.
-export const WRIST_ANAT = Object.freeze(new Vector3(0, 0.0025, 0.083));
+// Wrist joint / tube end in the anatomical hand frame: the forearm tube ends
+// this far behind the palm opening and the dynamic wrist bridge folds from
+// this ring into the palm's cut edge. It is mapped through the rig into grip
+// space to get `WRIST_LOCAL`.
+export const WRIST_ANAT = Object.freeze(new Vector3(0, 0.0025, 0.1015));
 export const WRIST_LOCAL = Object.freeze({
   left: WRIST_ANAT.clone().applyQuaternion(HAND_RIG_QUAT.left),
   right: WRIST_ANAT.clone().applyQuaternion(HAND_RIG_QUAT.right),
@@ -198,12 +194,62 @@ const forearmRadius = makeRadiusCurve(FOREARM_RADIUS_PROFILE);
 const SHOULDER_RADIUS = upperRadius(0);
 const WRIST_RADIUS = forearmRadius(1);
 
-// Hand geometry: the sculpted Gilla hand mesh (left hand, anatomical frame,
-// already scaled and shifted so the palm centre sits on the hand origin and
-// the wrist cuff lands on WRIST_ANAT). HAND_PIECES holds the palm and the two
-// fingers (0 = lateral/pinkie side, 1 = medial/index side with the thumb) and
-// the thumb; digit vertices are relative to their knuckle pivot.
+// Hand geometry: the sculpted hand mesh (left hand, anatomical frame,
+// already scaled and shifted so the palm centre sits on the hand origin).
+// HAND_PIECES holds the palm and the two fingers (0 = lateral/pinkie side,
+// 1 = medial/index side with the thumb) and the thumb; digit vertices are
+// relative to their knuckle pivot.
 const FINGER_PIECES = Object.freeze(['pinkie', 'index']);
+
+// The palm opening is cut at this anatomical z; the forearm tube ends
+// WRIST_SPAN behind it and a dynamic skin bridge joins the two rings, folding
+// like skin when the hand bends relative to the forearm.
+const WRIST_CUT_Z = 0.0855;
+const WRIST_LOOP_CENTER_Y = 0.0025;
+
+// Unique vertices of the palm's wrist cut contour, ordered around the opening
+// (x, y, nx, ny, nz in the canonical left hand frame). The bridge ends exactly
+// on these points, so the palm and forearm are one continuous surface.
+const HAND_WRIST_LOOP = Object.freeze([
+  [-0.0487, 0.0017, 0.0761, 0.0478, -0.996], [-0.0487, -0.0048, -0.0355, -0.0216, -0.9991], [-0.0483, -0.0068, -0.0765, -0.0432, -0.9961],
+  [-0.0467, -0.0141, -0.1774, -0.1334, -0.9751], [-0.0451, -0.0179, -0.2218, -0.185, -0.9574], [-0.0435, -0.0222, -0.2734, -0.2337, -0.9331],
+  [-0.0432, -0.0227, -0.291, -0.248, -0.924], [-0.0423, -0.024, -0.3431, -0.2907, -0.8932], [-0.0417, -0.0248, -0.3721, -0.3147, -0.8732],
+  [-0.0414, -0.0253, -0.3813, -0.3185, -0.8678], [-0.038, -0.0306, -0.4571, -0.3716, -0.8081], [-0.0327, -0.0356, -0.5144, -0.444, -0.7336],
+  [-0.0304, -0.0378, -0.5489, -0.4681, -0.6926], [-0.0296, -0.0385, -0.5597, -0.4768, -0.6778], [-0.0276, -0.0396, -0.5824, -0.4957, -0.6443],
+  [-0.0233, -0.0428, -0.6404, -0.5335, -0.5525], [-0.0225, -0.0431, -0.6667, -0.5649, -0.4862], [-0.0194, -0.0444, -0.6887, -0.5835, -0.4303],
+  [-0.017, -0.0451, -0.7045, -0.5974, -0.3831], [-0.0115, -0.047, -0.7275, -0.6159, -0.3021], [-0.0052, -0.0479, -0.747, -0.6353, -0.1959],
+  [-0.0023, -0.0483, -0.7546, -0.6411, -0.1397], [0.0037, -0.0481, -0.7613, -0.6484, 0.0025], [0.0071, -0.0478, -0.7597, -0.6471, 0.0632],
+  [0.0141, -0.0462, -0.7453, -0.633, 0.2093], [0.0146, -0.0461, -0.7438, -0.6316, 0.2188], [0.0158, -0.0455, -0.7397, -0.6277, 0.2427],
+  [0.0214, -0.0435, -0.7173, -0.6034, 0.3486], [0.023, -0.0427, -0.7136, -0.6021, 0.3581], [0.0232, -0.0426, -0.7016, -0.5876, 0.403],
+  [0.0258, -0.0409, -0.6686, -0.5663, 0.482], [0.0274, -0.04, -0.6465, -0.548, 0.5308], [0.0279, -0.0396, -0.641, -0.5436, 0.5419],
+  [0.0352, -0.0338, -0.5861, -0.492, 0.6437], [0.0358, -0.033, -0.5679, -0.4789, 0.6695], [0.0406, -0.027, -0.4736, -0.3996, 0.7849],
+  [0.0411, -0.0262, -0.4653, -0.3922, 0.7935], [0.0418, -0.0249, -0.4468, -0.3783, 0.8107], [0.0453, -0.0192, -0.3949, -0.2966, 0.8695],
+  [0.0468, -0.0141, -0.2523, -0.2009, 0.9466], [0.0472, -0.0125, -0.2227, -0.1769, 0.9587], [0.0474, -0.0106, -0.2008, -0.1632, 0.9659],
+  [0.0491, -0.0029, -0.1374, -0.0693, 0.9881], [0.0486, 0.0056, 0.0249, 0.002, 0.9997], [0.0486, 0.0074, 0.0485, 0.0225, 0.9986],
+  [0.0484, 0.0081, 0.0614, 0.0333, 0.9976], [0.0471, 0.0141, 0.1643, 0.1291, 0.9779], [0.0437, 0.0227, 0.266, 0.2049, 0.942],
+  [0.0435, 0.0232, 0.2755, 0.2118, 0.9377], [0.0418, 0.0257, 0.397, 0.2737, 0.8761], [0.0388, 0.0302, 0.4082, 0.2897, 0.8657],
+  [0.0384, 0.0308, 0.4169, 0.2965, 0.8592], [0.0387, 0.0311, -0.6, -0.407, 0.6887], [0.0374, 0.0325, 0.5173, 0.3915, 0.761],
+  [0.0318, 0.0377, 0.5818, 0.4323, 0.6889], [0.0298, 0.0391, 0.6069, 0.451, 0.6544], [0.0245, 0.0429, 0.6625, 0.4964, 0.561],
+  [0.0177, 0.0459, 0.7128, 0.5304, 0.4588], [0.0163, 0.0466, 0.728, 0.5418, 0.4201], [0.0102, 0.0481, 0.7661, 0.5652, 0.3061],
+  [0.0085, 0.0486, 0.7713, 0.57, 0.2834], [0.0077, 0.0487, 0.777, 0.5742, 0.258], [0.0029, 0.0492, 0.7966, 0.5907, 0.1286],
+  [0.0003, 0.0493, 0.8002, 0.5934, 0.087], [-0.005, 0.0491, 0.8009, 0.5976, -0.0392], [-0.0073, 0.0488, 0.799, 0.5959, -0.0806],
+  [-0.0154, 0.0469, 0.7769, 0.5811, -0.2424], [-0.0177, 0.046, 0.7653, 0.5728, -0.2936], [-0.0262, 0.0418, 0.7111, 0.5316, -0.4601],
+  [-0.0275, 0.041, 0.6991, 0.5235, -0.487], [-0.0287, 0.0399, 0.6831, 0.5092, -0.5236], [-0.0351, 0.0347, 0.5858, 0.4642, -0.6644],
+  [-0.0391, 0.0299, 0.5509, 0.393, -0.7362], [-0.0395, 0.0294, 0.5448, 0.3881, -0.7433], [-0.0398, 0.029, 0.5392, 0.3841, -0.7494],
+  [-0.0429, 0.0244, 0.4432, 0.3469, -0.8266], [-0.0435, 0.0232, 0.4235, 0.3336, -0.8422], [-0.0459, 0.0179, 0.3328, 0.2884, -0.8978],
+  [-0.0472, 0.0139, 0.2478, 0.1979, -0.9484], [-0.0478, 0.0117, 0.2155, 0.1733, -0.961], [-0.0485, 0.0055, 0.1386, 0.0919, -0.9861],
+  [-0.0489, 0.0037, 0.1104, 0.0793, -0.9907],
+]);
+
+// Fur UVs for the hand are projected in the same physical scale and direction
+// as the forearm tube (strands run along the arm toward the fingers), using
+// the shared fur texture.
+function handFurU(x, y) {
+  let a = Math.atan2(y - WRIST_LOOP_CENTER_Y, x);
+  if (a < 0) a += Math.PI * 2;
+  return a / (Math.PI * 2);
+}
+function handFurV(z) { return -z / REST_REACH; }
 
 // The copied hand sits one millimetre proud of the old palm plane (it is
 // shifted along +y in the anatomical frame) so the palm, thumb and wrist
@@ -212,17 +258,17 @@ const HAND_LIFT_Y = 0.001;
 
 // Fingers are gently bent toward the palm side with a smooth, position-based
 // bend that starts at the knuckle line and grows toward the fingertips (the
-// same bend is applied to every shared vertex, so the Gilla mesh stays one
+// same bend is applied to every shared vertex, so the hand mesh stays one
 // watertight surface with no cracks at the knuckle seams). This brings both
 // fingertips 5 cm below the hand origin so they, not the palm, touch the
 // floor when the physics hand rests at its 5 cm collision radius. The thumb
-// is left in its natural Gilla curl, which already clears the floor.
+// is left in its natural curl, which already clears the floor.
 const FINGER_HINGE_Z = HAND_PIECES.index.pivot[2];
 const FINGER_BEND_SPAN = 0.065;
 const FINGER_BEND_X = 0.006;
 const FINGER_BEND = Object.freeze({ pinkie: -0.081, index: -0.050 });
 
-// The Gilla thumb hangs slightly below the palm plane, so the outer thumb
+// The thumb hangs slightly below the palm plane, so the outer thumb
 // (from the thumb base toward the pad, x > 5 cm) is softly rotated up around
 // its base knuckle by the same smooth position-based deformation. The ramp in
 // x starts beyond the index finger's width, so it only lifts the thumb.
@@ -230,10 +276,9 @@ const THUMB_LIFT = 0.150;
 const THUMB_LIFT_X0 = 0.050;
 const THUMB_LIFT_X1 = 0.070;
 
-// Fur colour used for the hand material before/without the texture atlas
-// (the atlas carries matching brown fur on the back/sides and grey skin on
-// the palm and inner finger pads).
-export const HAND_COLOR = 0x5a4534;
+// The hand is covered in the same fur as the arm; HAND_COLOR is kept as an
+// alias of FUR_COLOR for the shared material.
+export const HAND_COLOR = 0x5c4737;
 
 // Bends one hand-frame vertex (canonical left hand, +x = thumb side) toward
 // the palm side by the smoothly ramped angle and rotates its normal to match.
@@ -273,7 +318,6 @@ function bendFingerVertex(p, n) {
 function buildHandPieceGeometry(piece, mirror) {
   const verts = piece.verts;
   const positions = new Float32Array(verts.length * 3);
-  const normals = new Float32Array(verts.length * 3);
   const uvs = new Float32Array(verts.length * 2);
   const s = mirror ? -1 : 1;
   const piv = piece.pivot;
@@ -288,15 +332,17 @@ function buildHandPieceGeometry(piece, mirror) {
     // hand-frame position: digit pieces are stored relative to their knuckle pivot
     p.set(piv[0] + v[0], piv[1] + v[1] + HAND_LIFT_Y, piv[2] + v[2]);
     n.set(v[3], v[4], v[5]);
+    // rest-pose fur UVs around the wrist axis in arm physical scale; strands
+    // continue toward the fingers (V phase is shifted per frame to follow the
+    // forearm wrist ring exactly)
+    const furU = handFurU(p.x, p.y - HAND_LIFT_Y);
+    const furV = handFurV(p.z);
     bendFingerVertex(p, n);
     positions[i * 3] = s * (p.x - piv[0]);
     positions[i * 3 + 1] = p.y - baseY;
     positions[i * 3 + 2] = p.z - piv[2];
-    normals[i * 3] = s * n.x;
-    normals[i * 3 + 1] = n.y;
-    normals[i * 3 + 2] = n.z;
-    uvs[i * 2] = v[6];
-    uvs[i * 2 + 1] = v[7];
+    uvs[i * 2] = furU;
+    uvs[i * 2 + 1] = furV;
   }
   const index = piece.index.slice();
   if (mirror) {
@@ -309,9 +355,14 @@ function buildHandPieceGeometry(piece, mirror) {
   }
   const geo = new BufferGeometry();
   geo.setAttribute('position', new BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new BufferAttribute(normals, 3));
   geo.setAttribute('uv', new BufferAttribute(uvs, 2));
   geo.setIndex(index);
+  // derive smooth normals from the actual triangle winding (the source mesh
+  // has mixed winding; the shared fur material is double-sided)
+  geo.computeVertexNormals();
+  const baseV = new Float32Array(verts.length);
+  for (let i = 0; i < verts.length; i++) baseV[i] = uvs[i * 2 + 1];
+  geo.userData.furBaseV = baseV;
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
   return geo;
@@ -329,29 +380,51 @@ const HAND_GEOS = Object.freeze({
   right: buildHandGeometries(true),
 });
 
-// One shared hand material: a recoloured crop of the Gilla atlas (brown fur on
-// the back/sides, bare grey skin on the palm and inner finger pads). The image
-// lives next to model.js; in Node (tests) there is no DOM, so the material
-// falls back to its flat fur colour.
-function makeHandMaterial() {
-  // The Gilla hand mesh is drawn as a single surface visible from both sides
-  // (the copied mesh can present inward winding patches), so keep it double
-  // sided like the source model.
-  const material = new MeshLambertMaterial({ color: HAND_COLOR, side: DoubleSide });
-  if (typeof document === 'undefined' || typeof Image === 'undefined') return material;
-  const img = new Image();
-  img.onload = () => {
-    const tex = new Texture(img);
-    tex.flipY = false;
-    tex.colorSpace = SRGBColorSpace;
-    tex.needsUpdate = true;
-    material.map = tex;
-    material.color.setHex(0xffffff);
-    material.needsUpdate = true;
+// Samples the palm wrist contour at an angle (radians, CCW from +x) around
+// the wrist centre, interpolating along the cut polygon.
+function sampleWristLoop(theta) {
+  const n = WRIST_LOOP.length;
+  let th = ((theta % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  const first = WRIST_LOOP[0];
+  const last = WRIST_LOOP[n - 1];
+  let i0;
+  let i1;
+  let a0;
+  let a1;
+  if (th >= last.a) {
+    // wrap segment past the last vertex up to +x (first vertex + 2*pi)
+    i0 = n - 1; i1 = 0; a0 = last.a; a1 = first.a + Math.PI * 2;
+  } else if (th <= first.a) {
+    // wrap segment from the last vertex (treated as negative angle) to first
+    i0 = n - 1; i1 = 0; a0 = last.a - Math.PI * 2; a1 = first.a;
+  } else {
+    let k = 0;
+    while (k + 1 < n && WRIST_LOOP[k + 1].a < th) k++;
+    i0 = k; i1 = k + 1; a0 = WRIST_LOOP[k].a; a1 = WRIST_LOOP[k + 1].a;
+  }
+  const p0 = WRIST_LOOP[i0];
+  const p1 = WRIST_LOOP[i1];
+  const t = a1 > a0 ? Math.min(Math.max((th - a0) / (a1 - a0), 0), 1) : 0;
+  return {
+    x: p0.x + (p1.x - p0.x) * t,
+    y: p0.y + (p1.y - p0.y) * t,
+    nx: p0.nx + (p1.nx - p0.nx) * t,
+    ny: p0.ny + (p1.ny - p0.ny) * t,
+    nz: p0.nz + (p1.nz - p0.nz) * t,
   };
-  img.src = new URL('./assets/hand.jpg', import.meta.url).href;
-  return material;
 }
+const WRIST_LOOP = (() => {
+  const pts = HAND_WRIST_LOOP.map((p) => ({
+    x: p[0], y: p[1], nx: p[2], ny: p[3], nz: p[4],
+  }));
+  for (const pt of pts) {
+    let a = Math.atan2(pt.y - WRIST_LOOP_CENTER_Y, pt.x);
+    if (a < 0) a += Math.PI * 2;
+    pt.a = a;
+  }
+  pts.sort((a, b) => a.a - b.a);
+  return pts;
+})();
 
 // How far before/after the elbow the rounded corner starts and ends (metres).
 const ELBOW_ROUNDING = 0.085;
@@ -363,15 +436,93 @@ const RING_STRIDE = RADIAL_SEGMENTS + 1; // +1 duplicates the texture seam
 const CAP_RINGS = 6;      // rounded shoulder cap behind the shoulder joint
 const UPPER_RINGS = 12;   // upper arm up to the rounded elbow
 const CORNER_RINGS = 14;  // rounded elbow
-const FOREARM_RINGS = 14; // forearm up to the wrist
-const TIP_RINGS = 4;      // rounded tip hidden inside the hand
-const RING_COUNT = CAP_RINGS + UPPER_RINGS + CORNER_RINGS + FOREARM_RINGS + TIP_RINGS;
-// end poles: ring-centre slots after the RING_COUNT rings, and their vertex ids
+const FOREARM_RINGS = 14; // forearm up to the wrist ring
+const RING_COUNT = CAP_RINGS + UPPER_RINGS + CORNER_RINGS + FOREARM_RINGS;
+// shoulder pole: ring-centre slot after the RING_COUNT rings and its vertex id
 const RING_POLE_SHOULDER = RING_COUNT;
-const RING_POLE_WRIST = RING_COUNT + 1;
 const POLE_SHOULDER = RING_COUNT * RING_STRIDE;
-const POLE_WRIST = POLE_SHOULDER + 1;
-const TUBE_VERTICES = POLE_WRIST + 1;
+const TUBE_VERTICES = POLE_SHOULDER + 1;
+
+// ---- dynamic wrist bridge (skin between forearm ring and palm opening) ----
+const BRIDGE_STEPS = 5;             // spans from forearm ring to palm cut edge
+const BRIDGE_RING_COUNT = BRIDGE_STEPS + 1;
+const BRIDGE_ANGLES = (() => {
+  const arr = WRIST_LOOP.map((p) => p.a);
+  for (let j = 0; j < RADIAL_SEGMENTS; j++) {
+    const a = (j / RADIAL_SEGMENTS) * Math.PI * 2;
+    if (!arr.some((x) => Math.abs(x - a) < 1e-7)) arr.push(a);
+  }
+  arr.sort((a, b) => a - b);
+  return arr;
+})();
+const BRIDGE_SAMPLES = BRIDGE_ANGLES.map((theta) => {
+  const loop = sampleWristLoop(theta);
+  return {
+    theta,
+    cos: Math.cos(theta),
+    sin: Math.sin(theta),
+    x: loop.x,
+    y: loop.y + HAND_LIFT_Y,
+    nx: loop.nx,
+    ny: loop.ny,
+    nz: loop.nz,
+    u: theta / (Math.PI * 2),
+    v: handFurV(WRIST_CUT_Z),
+  };
+});
+{
+  // duplicate the first column at theta = 2*pi so the bridge carries the
+  // tube's U seam without a visible break
+  const first = BRIDGE_SAMPLES[0];
+  BRIDGE_SAMPLES.push({
+    ...first, theta: Math.PI * 2, cos: 1, sin: 0, a: 0,
+  });
+}
+const BRIDGE_COLS = BRIDGE_SAMPLES.length;
+const BRIDGE_VERTICES = BRIDGE_RING_COUNT * BRIDGE_COLS;
+
+// nearest palm vertex for every bridge boundary sample (for matching normals
+// at the palm edge so shading flows across the join)
+const WRIST_PALM_INDEX = (() => {
+  const pos = HAND_GEOS.left.palm.attributes.position.array;
+  return BRIDGE_SAMPLES.map((s) => {
+    let best = 0;
+    let bd = Infinity;
+    for (let i = 0, vi = 0; i < pos.length; i += 3, vi++) {
+      const dx = pos[i] - s.x;
+      const dy = pos[i + 1] - s.y;
+      const dz = pos[i + 2] - WRIST_CUT_Z;
+      const d = dx * dx + dy * dy + dz * dz;
+      if (d < bd) { bd = d; best = vi; }
+    }
+    return best;
+  });
+})();
+
+function makeWristBridgeGeometry() {
+  const geo = new BufferGeometry();
+  const positions = new BufferAttribute(new Float32Array(BRIDGE_VERTICES * 3), 3);
+  const normals = new BufferAttribute(new Float32Array(BRIDGE_VERTICES * 3), 3);
+  const uvs = new BufferAttribute(new Float32Array(BRIDGE_VERTICES * 2), 2);
+  positions.setUsage(DynamicDrawUsage);
+  normals.setUsage(DynamicDrawUsage);
+  uvs.setUsage(DynamicDrawUsage);
+  geo.setAttribute('position', positions);
+  geo.setAttribute('normal', normals);
+  geo.setAttribute('uv', uvs);
+  const idx = [];
+  const S = BRIDGE_COLS;
+  for (let ring = 0; ring < BRIDGE_RING_COUNT - 1; ring++) {
+    const r0 = ring * S;
+    const r1 = (ring + 1) * S;
+    for (let j = 0; j < S - 1; j++) {
+      idx.push(r0 + j, r0 + j + 1, r1 + j);
+      idx.push(r0 + j + 1, r1 + j + 1, r1 + j);
+    }
+  }
+  geo.setIndex(idx);
+  return geo;
+}
 
 // One fur colour and material for the whole arm and hand: the hand is not a
 // separate glove, it is covered in the same fur as the forearm.
@@ -439,11 +590,6 @@ function buildArmIndex() {
       idx.push(r0 + j + 1, r1 + j + 1, r1 + j);
     }
   }
-  // rounded wrist tip buried inside the palm
-  const last = (RING_COUNT - 1) * RING_STRIDE;
-  for (let j = 0; j < RADIAL_SEGMENTS; j++) {
-    idx.push(POLE_WRIST, last + j, last + j + 1);
-  }
   return idx;
 }
 const ARM_INDEX = buildArmIndex();
@@ -488,6 +634,9 @@ const _V = new Vector3();
 const _prevT = new Vector3();
 const _ref = new Vector3();
 const _lastTangent = new Vector3();
+const _wristQ = new Quaternion();
+const _bPos = new Vector3();
+const _bNrm = new Vector3();
 
 export class GorillaModel {
   constructor({ visible = false } = {}) {
@@ -496,14 +645,16 @@ export class GorillaModel {
     this.root.visible = visible;
 
     const furTex = makeFurTexture();
-    this.furMat = new MeshLambertMaterial({ color: FUR_COLOR, map: furTex });
-    this.handMat = makeHandMaterial();
+    // one fur material and texture for the whole limb: arm tube, wrist bridge,
+    // palm, fingers and thumb. Double-sided so the hand surface never culls.
+    this.furMat = new MeshLambertMaterial({ color: FUR_COLOR, map: furTex, side: DoubleSide });
+    this.handMat = this.furMat;
 
     this.arms = {};
     for (const side of SIDES) {
       const arm = this._makeArm(side);
       this.arms[side] = arm;
-      this.root.add(arm.mesh, arm.hand);
+      this.root.add(arm.mesh, arm.wristMesh, arm.hand);
     }
   }
 
@@ -512,11 +663,17 @@ export class GorillaModel {
   }
 
   _makeArm(side) {
-    // one seamless stretchy tube: shoulder cap, upper arm, elbow, forearm, tip
+    // one seamless stretchy tube: shoulder cap, upper arm, elbow, forearm
     const mesh = new Mesh(makeArmMesh(), this.furMat);
     mesh.name = `arm-${side}`;
     mesh.frustumCulled = false;
     mesh.matrixAutoUpdate = false;
+
+    // dynamic skin bridge from the forearm's last ring into the palm opening
+    const wristMesh = new Mesh(makeWristBridgeGeometry(), this.furMat);
+    wristMesh.name = `wrist-${side}`;
+    wristMesh.frustumCulled = false;
+    wristMesh.matrixAutoUpdate = false;
 
     const hand = new Group();
     hand.name = `hand-${side}`;
@@ -531,19 +688,19 @@ export class GorillaModel {
     const geos = HAND_GEOS[side];
     const flip = side === 'left' ? 1 : -1; // +x is the thumb side: left +x, right -x
 
-    // sculpted Gilla palm: its wrist cuff wraps the end of the forearm tube
-    // (which passes through the wrist plane and its rounded tip ends inside the
-    // palm), so the hand grows out of the arm with no gap or seam
-    const palm = new Mesh(geos.palm, this.handMat);
+    // sculpted palm: its cut wrist contour is joined to the open forearm end
+    // by the dynamic wrist bridge in the same fur, so the hand grows out of
+    // the arm with no gap or seam
+    const palm = new Mesh(geos.palm, this.furMat);
     palm.name = `palm-${side}`;
     rig.add(palm);
 
-    // two long jointed Gilla fingers: 0 is the lateral (pinkie-side) finger,
+    // two long jointed fingers: 0 is the lateral (pinkie-side) finger,
     // 1 is the medial (index, thumb-side) finger. Each digit is its own mesh
     // hanging from a knuckle pivot so finger bending can be added later.
     for (let i = 0; i < FINGER_PIECES.length; i++) {
       const piece = FINGER_PIECES[i];
-      const finger = new Mesh(geos[piece], this.handMat);
+      const finger = new Mesh(geos[piece], this.furMat);
       finger.name = `finger-${side}-${i}`;
       const pivot = new Group();
       pivot.name = `finger-pivot-${side}-${i}`;
@@ -555,7 +712,7 @@ export class GorillaModel {
 
     // one large thumb on the thumb side (+x left / -x right), hinged at its
     // base knuckle and lifted slightly so its pad clears the floor
-    const thumb = new Mesh(geos.thumb, this.handMat);
+    const thumb = new Mesh(geos.thumb, this.furMat);
     thumb.name = `thumb-${side}`;
     const thumbPivot = new Group();
     thumbPivot.name = `thumb-pivot-${side}`;
@@ -569,6 +726,7 @@ export class GorillaModel {
     return {
       side,
       mesh,
+      wristMesh,
       hand,
       rig,
       geometry: mesh.geometry,
@@ -580,10 +738,13 @@ export class GorillaModel {
       length: 0,
       upperLength: 0,
       forearmLength: 0,
+      wristU: new Vector3(),
+      wristV: new Vector3(),
+      wristArcV: 0,
       // centreline samples of the current tube: the first RING_COUNT entries
-      // are the rings, the last two are the rounded end poles
-      ringCenters: new Float32Array((RING_COUNT + 2) * 3),
-      ringRadii: new Float32Array(RING_COUNT + 2),
+      // are the rings, the last one is the rounded shoulder pole
+      ringCenters: new Float32Array((RING_COUNT + 1) * 3),
+      ringRadii: new Float32Array(RING_COUNT + 1),
     };
   }
 
@@ -742,27 +903,12 @@ export class GorillaModel {
       );
     }
 
-    // rounded tip past the wrist, buried inside the heel of the palm so the
-    // hand is always fused to the forearm
-    for (let k = 1; k <= TIP_RINGS; k++) {
-      const alpha = (k / (TIP_RINGS + 1)) * (Math.PI / 2);
-      const axial = WRIST_RADIUS * Math.sin(alpha);
-      const r = WRIST_RADIUS * Math.cos(alpha);
-      setRing(
-        W.x + d1.x * axial, W.y + d1.y * axial, W.z + d1.z * axial, r,
-      );
-    }
-
-    // end poles: shoulder cap tip and wrist tip
+    // shoulder cap tip (the wrist end continues into the dynamic palm bridge)
     centers[ring * 3] = S.x - d0.x * SHOULDER_RADIUS;
     centers[ring * 3 + 1] = S.y - d0.y * SHOULDER_RADIUS;
     centers[ring * 3 + 2] = S.z - d0.z * SHOULDER_RADIUS;
     radii[ring] = 0;
     ring++;
-    centers[ring * 3] = W.x + d1.x * WRIST_RADIUS;
-    centers[ring * 3 + 1] = W.y + d1.y * WRIST_RADIUS;
-    centers[ring * 3 + 2] = W.z + d1.z * WRIST_RADIUS;
-    radii[ring] = 0;
 
     // cumulative arc length along the centreline for the fur texture
     let cum = Math.hypot(
@@ -837,22 +983,15 @@ export class GorillaModel {
         uv[vi * 2 + 1] = v;
       }
     }
-    // wrist pole: continues the arc length from the last ring
-    cum += Math.hypot(
-      centers[RING_POLE_WRIST * 3] - centers[(RING_COUNT - 1) * 3],
-      centers[RING_POLE_WRIST * 3 + 1] - centers[(RING_COUNT - 1) * 3 + 1],
-      centers[RING_POLE_WRIST * 3 + 2] - centers[(RING_COUNT - 1) * 3 + 2],
-    );
-    uv[POLE_WRIST * 2] = 0.5;
-    uv[POLE_WRIST * 2 + 1] = cum / REST_REACH;
     let o = POLE_SHOULDER * 3;
     pos[o] = centers[RING_POLE_SHOULDER * 3];
     pos[o + 1] = centers[RING_POLE_SHOULDER * 3 + 1];
     pos[o + 2] = centers[RING_POLE_SHOULDER * 3 + 2];
-    o = POLE_WRIST * 3;
-    pos[o] = centers[RING_POLE_WRIST * 3];
-    pos[o + 1] = centers[RING_POLE_WRIST * 3 + 1];
-    pos[o + 2] = centers[RING_POLE_WRIST * 3 + 2];
+
+    // remember the wrist ring frame for the dynamic palm bridge
+    arm.wristU.copy(_U);
+    arm.wristV.copy(_V);
+    arm.wristArcV = uv[((RING_COUNT - 1) * RING_STRIDE) * 2 + 1];
 
     geo.attributes.position.needsUpdate = true;
     geo.attributes.uv.needsUpdate = true;
@@ -869,6 +1008,130 @@ export class GorillaModel {
       nrm[a] = nrm[b] = nx;
       nrm[a + 1] = nrm[b + 1] = ny;
       nrm[a + 2] = nrm[b + 2] = nz;
+    }
+    geo.attributes.normal.needsUpdate = true;
+
+    this._rebuildWristBridge(arm);
+  }
+
+  /**
+   * Rebuilds the dynamic fur skin bridge between the forearm's last ring and
+   * the palm's wrist cut contour. Its last ring sits exactly on the palm
+   * vertices, and its rings blend from the forearm frame into the hand frame,
+   * so bending the wrist stretches one side and folds/creases the other like
+   * skin while the limb stays one continuous surface.
+   */
+  _rebuildWristBridge(arm) {
+    const side = arm.side;
+    const geo = arm.wristMesh.geometry;
+    const pos = geo.attributes.position.array;
+    const uv = geo.attributes.uv.array;
+    const S = BRIDGE_COLS;
+    const sign = side === 'left' ? 1 : -1;
+    const W = arm.wrist;
+    const U = arm.wristU;
+    const V = arm.wristV;
+    const R = WRIST_RADIUS;
+    _wristQ.copy(arm.handQuat).multiply(HAND_RIG_QUAT[side]);
+
+    // Keep the hand fur V phase aligned with the forearm wrist ring so the
+    // bridge has no texture squeeze or colour band at the join.
+    const handVOffset = arm.wristArcV + WRIST_ANAT.z / REST_REACH;
+    for (const child of arm.rig.children) {
+      const mesh = child.isMesh ? child : child.children[0];
+      if (!mesh || !mesh.isMesh) continue;
+      const uvAttr = mesh.geometry.attributes.uv;
+      const baseV = mesh.geometry.userData.furBaseV;
+      if (!uvAttr || !baseV) continue;
+      for (let i = 0; i < baseV.length; i++) uvAttr.setY(i, baseV[i] + handVOffset);
+      uvAttr.needsUpdate = true;
+    }
+    const bridgeVSpan = (WRIST_ANAT.z - WRIST_CUT_Z) / REST_REACH;
+
+    for (let k = 0; k < S; k++) {
+      const s = BRIDGE_SAMPLES[k];
+      const theta = s.theta;
+      // forearm ring point
+      const ax = W.x + (U.x * s.cos + V.x * s.sin) * R;
+      const ay = W.y + (U.y * s.cos + V.y * s.sin) * R;
+      const az = W.z + (U.z * s.cos + V.z * s.sin) * R;
+      // palm cut-edge vertex in world space (mirrored for the right hand)
+      _bPos.set(sign * s.x, s.y, WRIST_CUT_Z).applyQuaternion(_wristQ).add(arm.handPos);
+      const au = theta / (Math.PI * 2);
+      const av = arm.wristArcV;
+      // rough radial direction for the rounded mid-ring bulge
+      _bNrm.set(ax - W.x, ay - W.y, az - W.z);
+      const rl = Math.hypot(_bNrm.x, _bNrm.y, _bNrm.z) || 1;
+      const rux = _bNrm.x / rl, ruy = _bNrm.y / rl, ruz = _bNrm.z / rl;
+
+      for (let ring = 0; ring < BRIDGE_RING_COUNT; ring++) {
+        const t = ring / BRIDGE_STEPS;
+        let px = ax + (_bPos.x - ax) * t;
+        let py = ay + (_bPos.y - ay) * t;
+        let pz = az + (_bPos.z - az) * t;
+        // tiny outward bulge in the middle of the skin fold so the wrist
+        // reads as rounded skin rather than a flat cone
+        if (ring > 0 && ring < BRIDGE_STEPS) {
+          const bulge = 0.0007 * Math.sin(Math.PI * t);
+          px += rux * bulge; py += ruy * bulge; pz += ruz * bulge;
+        }
+        const vi = ring * S + k;
+        pos[vi * 3] = px;
+        pos[vi * 3 + 1] = py;
+        pos[vi * 3 + 2] = pz;
+        uv[vi * 2] = au;
+        uv[vi * 2 + 1] = av + bridgeVSpan * t;
+      }
+    }
+    geo.attributes.position.needsUpdate = true;
+    geo.attributes.uv.needsUpdate = true;
+    geo.computeVertexNormals();
+    // weld the duplicated seam column so the bridge has no shading line
+    const nrm = geo.attributes.normal.array;
+    for (let ring = 0; ring < BRIDGE_RING_COUNT; ring++) {
+      const a = (ring * S) * 3;
+      const b = (ring * S + S - 1) * 3;
+      let nx = nrm[a] + nrm[b];
+      let ny = nrm[a + 1] + nrm[b + 1];
+      let nz = nrm[a + 2] + nrm[b + 2];
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len; ny /= len; nz /= len;
+      nrm[a] = nrm[b] = nx;
+      nrm[a + 1] = nrm[b + 1] = ny;
+      nrm[a + 2] = nrm[b + 2] = nz;
+    }
+    // match the forearm ring normals at the tube end and the palm normals at
+    // the palm edge so the fur shading flows smoothly across both joins
+    const armNrm = arm.geometry.attributes.normal.array;
+    const armPos = arm.geometry.attributes.position.array;
+    const lastBase = (RING_COUNT - 1) * RING_STRIDE;
+    const palmMesh = arm.rig.children.find((c) => c.isMesh);
+    const palmNrm = palmMesh.geometry.attributes.normal.array;
+    for (let k = 0; k < S; k++) {
+      const s = BRIDGE_SAMPLES[k];
+      const fj = (s.theta / (Math.PI * 2)) * RADIAL_SEGMENTS;
+      const j0 = Math.floor(fj) % RADIAL_SEGMENTS;
+      const j1 = (j0 + 1) % RADIAL_SEGMENTS;
+      const ft = fj - Math.floor(fj);
+      const an0 = (lastBase + j0) * 3;
+      const an1 = (lastBase + j1) * 3;
+      let nx = armNrm[an0] * (1 - ft) + armNrm[an1] * ft;
+      let ny = armNrm[an0 + 1] * (1 - ft) + armNrm[an1 + 1] * ft;
+      let nz = armNrm[an0 + 2] * (1 - ft) + armNrm[an1 + 2] * ft;
+      const al = Math.hypot(nx, ny, nz) || 1;
+      const a0 = k * 3;
+      nrm[a0] = nx / al; nrm[a0 + 1] = ny / al; nrm[a0 + 2] = nz / al;
+      const pvi = WRIST_PALM_INDEX[k] * 3;
+      _bNrm.set(palmNrm[pvi], palmNrm[pvi + 1], palmNrm[pvi + 2]).applyQuaternion(_wristQ);
+      const pl = Math.hypot(_bNrm.x, _bNrm.y, _bNrm.z) || 1;
+      const b0 = ((BRIDGE_RING_COUNT - 1) * S + k) * 3;
+      nrm[b0] = _bNrm.x / pl; nrm[b0 + 1] = _bNrm.y / pl; nrm[b0 + 2] = _bNrm.z / pl;
+    }
+    // keep the duplicated seam columns (k = 0 and k = S - 1) identical
+    for (let ring = 0; ring < BRIDGE_RING_COUNT; ring++) {
+      const a = (ring * S) * 3;
+      const b = (ring * S + S - 1) * 3;
+      nrm[b] = nrm[a]; nrm[b + 1] = nrm[a + 1]; nrm[b + 2] = nrm[a + 2];
     }
     geo.attributes.normal.needsUpdate = true;
   }

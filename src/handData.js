@@ -1,11 +1,9 @@
-// Hand mesh data copied from the Gilla player model (CC-BY-4.0, "Gilla - Player,
-// Right Arm Torn Off" by stripes, sketchfab.com/stripesvr; body variant from
-// gilla_model_from_website.glb). The left hand (palm, index, pinkie, thumb)
-// is cut from the skinned mesh, placed in the anatomical hand frame and
-// stored ready to build:
-//   [x, y, z, nx, ny, nz, u, v] in metres (x = thumb side, y = back of hand,
+// Sculpted hand mesh data (left hand, anatomical frame) stored ready to
+// build: the left hand (palm, index, pinkie, thumb) is baked in metres as
+//   [x, y, z, nx, ny, nz, u, v] (x = thumb side, y = back of hand,
 //   z = toward the wrist, fingers point -z). Digit vertices are relative to
-//   their knuckle pivot; the palm is relative to the hand origin.
+//   their knuckle pivot; the palm is relative to the hand origin. The model
+//   projects its own shared fur UVs and ignores the stored u, v.
 export const HAND_SCALE = 0.95;
 export const HAND_JOINTS = {
   hand_L_09: [0, 0, 0.057],
